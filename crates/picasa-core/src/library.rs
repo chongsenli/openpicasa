@@ -865,7 +865,10 @@ impl Library {
                 name,
                 folder_id: Some(-1_000_000_001 - rows.len() as i64),
                 count: 0, // 直读不数照片（数了就要递归，违背"一层"原则）
-                has_children: true, // 点进去才知道；给个展开箭头更像目录
+                // FS 目录不做树内折叠：设 false 才不会画那个「拦截点击」的展开箭头
+                // （箭头走 ToggleFolder，对不在 DB 树里的 FS 路径是空操作，
+                //  用户点行左侧会像「按钮坏了」）。点整行直接进下一层。
+                has_children: false,
                 collapsed: false,
                 depth: 1,
             });

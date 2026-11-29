@@ -37,6 +37,18 @@ use crate::viewer::{self, Viewer, ViewerAction};
 /// 底栏「已用」计时允许的空档（批次切换时 `running` 会短暂为 false）。
 const INDEX_RUN_GAP: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// M6 直读：左栏「.. 返回上级」行的 folder_id（FS 目录 id 段的起点）。
+///
+/// `library.rs::set_direct_subdir_rows` 用它标记「这是文件系统目录，不在 DB 里」：
+/// 本行 = `FS_PARENT_ROW_ID`，其后的子目录依次为 `FS_PARENT_ROW_ID - 1 - n`。
+/// 判定必须用 `<=`（含本行），否则「返回上级」会被误判成 DB 文件夹、点了没反应。
+pub(crate) const FS_PARENT_ROW_ID: i64 = -1_000_000_000;
+
+/// M6 直读：某个 folder_id 是否为 FS 目录行（含「.. 返回上级」）。
+pub(crate) fn is_fs_dir_id(id: i64) -> bool {
+    id <= FS_PARENT_ROW_ID
+}
+
 /// 索引管理页数据的刷新间隔（毫秒）。
 ///
 /// 规格 §6.1 的上限是 4 次/秒（`picasa_core::SNAPSHOT_HZ_MAX`），这里取 1 次/秒：
@@ -3367,15 +3379,26 @@ impl OpenPicasaApp {
     fn apply_sidebar_action(&mut self, action: SidebarAction, ctx: &egui::Context) {
         match action {
             SidebarAction::OpenFolder { path, id } => {
-                // M6：负 folder_id = FS 子目录磁贴（直读模式下由 rebuild_direct_folder_tree
-                // 合成），直接把它的路径当新根进入下一层，不走 DB、不用重新导入。
-                if id < -1_000_000_000 {
+                // M6：负 folder_id = FS 子目录磁贴（直读模式下由
+                // set_direct_subdir_rows 合成），直接把它的路径当新根进入下一层，
+                // 不走 DB、不用重新导入。
+                // 注意边界：`.. 返回上级` 行的 id 正好是 -1_000_000_000，
+                // 必须用 <= 才接得住；用 < 会把它误判成 DB 文件夹，点了没反应。
+                if is_fs_dir_id(id) {
                     self.enter_direct_for_root(std::path::Path::new(&path));
+                    let is_parent = id == FS_PARENT_ROW_ID;
                     let name = std::path::Path::new(&path)
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| path.clone());
-                    self.lib.toast = Some((format!("进入 {name}"), 2.5));
+                    self.lib.toast = Some((
+                        if is_parent {
+                            format!("已返回上级：{name}")
+                        } else {
+                            format!("进入 {name}")
+                        },
+                        2.5,
+                    ));
                     return;
                 }
                 // M6 P0：若该路径属于某个「直接读文件」根，进入 FS 直读模式；
@@ -5802,6 +5825,33 @@ pub fn folder_ctx_items(is_root: bool) -> Vec<&'static str> {
         items.push("关闭此文件夹（不再显示）");
     }
     items
+}
+
+#[cfg(test)]
+mod m6_direct_nav_tests {
+    use super::{FS_PARENT_ROW_ID, is_fs_dir_id};
+
+    /// 回归锁：`.. 返回上级` 行的 id 正好是 FS_PARENT_ROW_ID。
+    /// 曾因判断写成 `<`（严格小于）漏掉本行，导致「返回上级」点了没反应。
+    #[test]
+    fn parent_row_id_is_recognized_as_fs_dir() {
+        assert_eq!(FS_PARENT_ROW_ID, -1_000_000_000);
+        assert!(
+            is_fs_dir_id(FS_PARENT_ROW_ID),
+            "父目录行必须被识别为 FS 目录，否则点「.. 返回上级」无反应"
+        );
+        assert!(is_fs_dir_id(FS_PARENT_ROW_ID - 1), "第一个子目录");
+        assert!(is_fs_dir_id(FS_PARENT_ROW_ID - 100), "第 100 个子目录");
+    }
+
+    /// 真实 DB 文件夹 id（含 0）不能被误判成 FS 目录。
+    #[test]
+    fn db_folder_ids_are_not_fs_dirs() {
+        assert!(!is_fs_dir_id(0));
+        assert!(!is_fs_dir_id(1));
+        assert!(!is_fs_dir_id(-1)); // 直读照片 id 也在负数段，但 > -1e9
+        assert!(!is_fs_dir_id(-5_000));
+    }
 }
 
 #[cfg(test)]
