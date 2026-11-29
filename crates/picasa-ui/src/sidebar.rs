@@ -939,6 +939,47 @@ fn fav_row(
     resp
 }
 
+/// M6：左栏行尾「来源」标签的固定宽度（「索引」两字 + 内边距）。
+const SOURCE_TAG_W: f32 = 34.0;
+
+/// M6：画行尾来源标签（「索引」= 读索引库 / 「文件」= 直接读文件）。
+///
+/// 光有图标不够——用户要一眼看出「这个文件夹的照片是不是进过索引」，
+/// 所以用**文字**标签，颜色只做辅助（色弱也能读）。
+fn draw_source_tag(
+    painter: &egui::Painter,
+    row_rect: Rect,
+    color: Color32,
+    text: &str,
+    active: bool,
+    theme: &Theme,
+) {
+    let tag_rect = Rect::from_center_size(
+        pos2(row_rect.right() - 14.0 - SOURCE_TAG_W / 2.0 + 8.0, row_rect.center().y),
+        vec2(SOURCE_TAG_W, 15.0),
+    );
+    let fg = if active {
+        // 选中行底色较深：标签用半透明白，避免彩色压不住。
+        Color32::from_white_alpha(210)
+    } else {
+        color
+    };
+    let bg = if active {
+        Color32::from_white_alpha(28)
+    } else {
+        color.gamma_multiply(0.14)
+    };
+    painter.rect_filled(tag_rect, 3.0, bg);
+    painter.text(
+        tag_rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::new(9.5, egui::FontFamily::Proportional),
+        fg,
+    );
+    let _ = theme;
+}
+
 /// M6 直读文件夹树：递归绘制。
 ///
 /// - 行名点击 → `DirectOpen(path)`：把照片区切到该目录。
@@ -1007,15 +1048,24 @@ fn direct_tree_ui(
     draw_folder_icon_line(&painter, icon_rect, t.toolbar_icon);
 
     // 名称（行名点击 = 进入该目录）。箭头热区已单独 interact，不会重叠误触。
+    // 右侧留出「文件」标签的位置，长名不会压到标签。
     let text_x = icon_rect.right() + 7.0;
+    let label_w = SOURCE_TAG_W;
     let text_color = if active { t.row_selected_text } else { t.text_primary };
-    painter.text(
+    let name_rect = Rect::from_min_max(
+        pos2(text_x, rect.top()),
+        pos2((rect.right() - label_w - 8.0).max(text_x + 10.0), rect.bottom()),
+    );
+    painter.with_clip_rect(name_rect).text(
         pos2(text_x, rect.center().y),
         Align2::LEFT_CENTER,
         &node.name,
         FontId::new(sidebar_row_font_size(&t), egui::FontFamily::Proportional),
         text_color,
     );
+    // M6：直读树里的每个文件夹都是「读文件」，画统一的来源标签，
+    // 与 DB 树（读索引）一眼可分。
+    draw_source_tag(&painter, rect, t.warn, "文件", active, &t);
     if resp.clicked() {
         actions.push(SidebarAction::DirectOpen(node.path.clone()));
     }
@@ -1371,24 +1421,24 @@ fn render_tree_rows(
                 let icon_rect =
                     Rect::from_center_size(pos2(icon_x, rect.center().y), vec2(16.0, 14.0));
                 draw_folder_icon_line(&painter, icon_rect, icon_color);
-                // M6 P0：来源图标——该文件夹落在「直接读文件」根下画硬盘轮廓，
-                // 落在「读索引」根下画数据库圆柱。两种轮廓不同，不只靠颜色区分。
-                if !imported {
-                    let src = ctx
+                // M6：该文件夹是「读文件」(直读根下) 还是「读索引」。
+                // 语义对整棵子树一致，所以**只在根级行**标标签，子目录不再重复标。
+                let is_direct_src = !imported
+                    && ctx
                         .direct_roots
                         .iter()
-                        .find(|r| row.path == ***r || row.path.starts_with(&(r.to_string() + "/")));
-                    let (ico, color, tip) = if src.is_some() {
-                        (Icon::SourceDirect, t.warn, "直接读文件：不建索引")
+                        .any(|r| row.path == *r || row.path.starts_with(&(r.clone() + "/")));
+                if !imported && row.depth == 0 {
+                    let (ico, color) = if is_direct_src {
+                        (Icon::SourceDirect, t.warn)
                     } else {
-                        (Icon::SourceIndexed, t.selected, "读索引：先建库，浏览走索引")
+                        (Icon::SourceIndexed, t.selected)
                     };
                     let badge = Rect::from_center_size(
                         pos2(icon_rect.right() + 1.0, rect.center().y),
                         vec2(12.0, 12.0),
                     );
                     icons::draw(&painter, ico, badge, color, 1.1);
-                    resp.clone().on_hover_text(tip);
                 }
                 if imported {
                     let badge = Rect::from_center_size(
@@ -1421,13 +1471,36 @@ fn render_tree_rows(
                 } else {
                     t.text_primary
                 };
-                painter.text(
+                // 根级行右侧留出「索引/文件」标签的位置，长名先截断不压标签。
+                let tag_slot = if !imported && row.depth == 0 {
+                    SOURCE_TAG_W + 10.0
+                } else {
+                    0.0
+                };
+                let name_rect = Rect::from_min_max(
+                    pos2(text_x, rect.top()),
+                    pos2((rect.right() - 14.0 - tag_slot).max(text_x + 10.0), rect.bottom()),
+                );
+                painter.with_clip_rect(name_rect).text(
                     pos2(text_x, rect.center().y),
                     Align2::LEFT_CENTER,
                     &row.name,
                     FontId::new(sidebar_row_font_size(&t), egui::FontFamily::Proportional),
                     text_color,
                 );
+                if !imported && row.depth == 0 {
+                    let (color, label) = if is_direct_src {
+                        (t.warn, "文件")
+                    } else {
+                        (t.selected, "索引")
+                    };
+                    draw_source_tag(&painter, rect, color, label, active, &t);
+                    resp.clone().on_hover_text(if is_direct_src {
+                        "直接读文件：不建索引，无检索/离线 EXIF/标记"
+                    } else {
+                        "读索引：可检索、离线看 EXIF、可打标签"
+                    });
+                }
                 if imported && let Some(tip) = marks.tip(row) {
                     resp.clone().on_hover_text(tip);
                 }

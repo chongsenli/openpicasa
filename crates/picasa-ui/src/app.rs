@@ -56,16 +56,6 @@ pub(crate) fn is_fs_dir_id(id: i64) -> bool {
     id <= FS_PARENT_ROW_ID
 }
 
-/// M6 直读：当前目录能否再「↑ 上级」——只有当它是 entry_root 的**严格子路径**时。
-///
-/// 到了最初导入的那个根就停，防止一路退到整个磁盘（实机曾退到 `/`）。
-pub(crate) fn can_go_up(current: &str, entry_root: Option<&str>) -> bool {
-    match entry_root {
-        Some(root) => current != root && current.starts_with(&(root.to_string() + "/")),
-        None => false,
-    }
-}
-
 /// M6 直读树：按路径递归查找节点（只读）。
 pub(crate) fn find_direct_node<'a>(
     node: &'a picasa_core::DirectTreeNode,
@@ -157,9 +147,6 @@ pub struct OpenPicasaApp {
     direct_pending_root: Option<String>,
     /// 旧扫描的取消标记：新扫描开始时置 true，让旧线程尽早停手。
     direct_cancel: Option<Arc<AtomicBool>>,
-    /// M6 直读导航：用户最初选「不走索引」导入的那个根。
-    /// 「↑ 上级」按钮只在当前目录是它的严格子路径时显示，防止一路退到磁盘根。
-    direct_entry_root: Option<String>,
     /// M6 直读：左栏文件夹树（按需展开；根 = 最初导入的根）。
     direct_tree: Option<picasa_core::DirectTreeNode>,
     /// 展开箭头后台列子目录的返回：`(节点路径, 子目录列表)`。
@@ -518,7 +505,6 @@ impl OpenPicasaApp {
             direct_rx: None,
             direct_pending_root: None,
             direct_cancel: None,
-            direct_entry_root: None,
             direct_tree: None,
             direct_children_rx: None,
             filter_menu_open: false,
@@ -5014,84 +5000,6 @@ impl OpenPicasaApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
 
-        // M6 直读：顶部横幅条（候选 E）。整条 accent_soft 柔底，左边显示当前
-        // 文件夹名 + 路径，右边一枚「‹ 返回上级」描边按钮。只在当前目录是
-        // 最初导入根的子目录时显示——到了根本身就不画，防止退到整个磁盘。
-        let can_up = self.lib.direct_root_path().is_some()
-            && can_go_up(
-                self.lib.direct_root_path().unwrap_or_default(),
-                self.direct_entry_root.as_deref(),
-            );
-        if can_up && self.viewer.is_none() {
-            let current_root = self.lib.direct_root_path().unwrap_or_default().to_string();
-            let parent = std::path::Path::new(&current_root)
-                .parent()
-                .map(picasa_core::paths::canonical_string);
-            if let Some(parent) = parent {
-                let mut go_up = false;
-                // 横幅宽度 = 主区宽度（窗口宽 − 侧栏 − 两侧内边距）。
-                let banner_w = (ui.clip_rect().width()
-                    - if self.sidebar_visible { self.lib.prefs.sidebar_width } else { 0.0 }
-                    - 42.0)
-                    .max(320.0);
-                let dir_name = std::path::Path::new(&current_root)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| current_root.clone());
-                egui::Area::new(ui.scope_id().with("m6-direct-parent"))
-                    .anchor(
-                        Align2::LEFT_TOP,
-                        vec2(
-                            if self.sidebar_visible { self.lib.prefs.sidebar_width + 22.0 } else { 22.0 },
-                            Metrics::topbar_h(theme.dark) + 14.0,
-                        ),
-                    )
-                    .order(egui::Order::Foreground)
-                    .show(&ctx, |ui| {
-                        egui::Frame::new()
-                            .fill(theme.accent_soft)
-                            .corner_radius(theme.radius_btn)
-                            .inner_margin(egui::Margin::symmetric(12, 6))
-                            .show(ui, |ui| {
-                                ui.set_width(banner_w);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!("📁 {dir_name}"))
-                                            .size(12.5)
-                                            .strong()
-                                            .color(theme.accent_ink),
-                                    );
-                                    let shown = if current_root.len() > 48 {
-                                        format!("…{}", &current_root[current_root.len() - 46..])
-                                    } else {
-                                        current_root.clone()
-                                    };
-                                    ui.label(
-                                        egui::RichText::new(shown)
-                                            .size(11.5)
-                                            .color(theme.text_secondary),
-                                    );
-                                    ui.add_space(6.0);
-                                    let back = egui::Button::new(
-                                        egui::RichText::new("‹ 返回上级")
-                                            .size(12.0)
-                                            .strong()
-                                            .color(theme.accent_ink),
-                                    )
-                                    .fill(theme.menu_bg)
-                                    .corner_radius(6.0);
-                                    if ui.add(back).clicked() {
-                                        go_up = true;
-                                    }
-                                });
-                            });
-                    });
-                if go_up {
-                    self.enter_direct_for_root(std::path::Path::new(&parent));
-                    self.lib.toast = Some(("已返回上级".into(), 2.5));
-                }
-            }
-        }
 
         // 错误横幅（`AC-SH-ERROR`）：查看器内**不叠**这条红条——它会压在原图上，
         // 而查看器自己的失败反馈走信息栏 / toast。库存错误等退出查看器后仍然可见。
@@ -5709,7 +5617,6 @@ impl OpenPicasaApp {
                 if let Ok(db) = self.lib.db() {
                     let _ = db.set_setting_raw(&format!("m6_direct_root:{wanted}"), Some("1"));
                 }
-                self.direct_entry_root = Some(wanted.clone());
                 self.enter_direct_for_root(&dir);
                 self.lib.toast = Some(("已在图库里，已切换为直接读文件并打开".into(), 3.0));
             } else {
@@ -5736,7 +5643,6 @@ impl OpenPicasaApp {
             }
             tracing::info!(dir = %wanted, "新根以「直接读文件」模式登记（不建索引）");
             // 记下最初导入的根：「↑ 上级」按钮只在其子目录里显示，到此为止。
-            self.direct_entry_root = Some(wanted.clone());
             // 添加完立刻进入直读浏览——否则用户还停在空的「所有照片」，
             // 会以为「选了不建索引就不展示图片」。
             self.enter_direct_for_root(&dir);
@@ -6059,7 +5965,7 @@ pub fn folder_ctx_items(is_root: bool) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod m6_direct_nav_tests {
-    use super::{FS_PARENT_ROW_ID, can_go_up, find_direct_node, find_direct_node_mut, is_fs_dir_id};
+    use super::{FS_PARENT_ROW_ID, find_direct_node, find_direct_node_mut, is_fs_dir_id};
 
     /// 直读树：按路径递归查找要能找到任意深度的节点，找不到返回 None。
     #[test]
@@ -6090,45 +5996,18 @@ mod m6_direct_nav_tests {
         assert_eq!(n.children.as_ref().unwrap()[0].depth, 1);
     }
 
-    /// 回归锁：`.. 返回上级` 行的 id 正好是 FS_PARENT_ROW_ID。
-    /// 曾因判断写成 `<`（严格小于）漏掉本行，导致「返回上级」点了没反应。
+    /// FS 目录 id 段的边界（负数，且不与直读照片 id 混淆）。
     #[test]
-    fn parent_row_id_is_recognized_as_fs_dir() {
+    fn fs_dir_ids_are_recognized() {
         assert_eq!(FS_PARENT_ROW_ID, -1_000_000_000);
-        assert!(
-            is_fs_dir_id(FS_PARENT_ROW_ID),
-            "父目录行必须被识别为 FS 目录，否则点「.. 返回上级」无反应"
-        );
-        assert!(is_fs_dir_id(FS_PARENT_ROW_ID - 1), "第一个子目录");
-        assert!(is_fs_dir_id(FS_PARENT_ROW_ID - 100), "第 100 个子目录");
-    }
-
-    /// 真实 DB 文件夹 id（含 0）不能被误判成 FS 目录。
-    #[test]
-    fn db_folder_ids_are_not_fs_dirs() {
+        assert!(is_fs_dir_id(FS_PARENT_ROW_ID));
+        assert!(is_fs_dir_id(FS_PARENT_ROW_ID - 1));
+        assert!(is_fs_dir_id(FS_PARENT_ROW_ID - 100));
+        // 真实 DB 文件夹 id / 直读照片 id 都不能被误判。
         assert!(!is_fs_dir_id(0));
         assert!(!is_fs_dir_id(1));
-        assert!(!is_fs_dir_id(-1)); // 直读照片 id 也在负数段，但 > -1e9
+        assert!(!is_fs_dir_id(-1));
         assert!(!is_fs_dir_id(-5_000));
-    }
-
-    /// 「↑ 返回上级」只在最初导入根的子目录里显示，到了根本身必须停，
-    /// 防止一路退到磁盘根（实机曾退到 `/`）。
-    #[test]
-    fn go_up_stops_at_entry_root() {
-        let root = "/Volumes/Expansion/A-onedrive";
-        let child = "/Volumes/Expansion/A-onedrive/7524152_xxx";
-        assert!(
-            can_go_up(child, Some(root)),
-            "子目录里应能返回上级"
-        );
-        assert!(
-            !can_go_up(root, Some(root)),
-            "到了最初导入的根就不能再往上，否则会退到整个磁盘"
-        );
-        assert!(!can_go_up(root, None), "没有 entry root 时不显示按钮");
-        // 相似前缀不能误判（/A-onedrive2 不是 /A-onedrive 的子目录）
-        assert!(!can_go_up("/Volumes/Expansion/A-onedrive2/x", Some(root)));
     }
 }
 
