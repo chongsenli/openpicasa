@@ -92,6 +92,51 @@ fn s1_direct_scan_streams_and_counts_subtree() {
     assert_eq!(top, 9);
 }
 
+// ── S1b：照片截断了，左栏文件夹也必须完整 ──────────────────────────
+
+#[test]
+fn s1b_folder_tree_survives_photo_cap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("大图库");
+    // 4 个子目录各 5 张 = 20 张，照片上限设 6 张。
+    for d in 0..4 {
+        for i in 0..5 {
+            write_jpeg(
+                &root.join(format!("d{d}")),
+                &format!("p{i}.jpg"),
+                20,
+                15,
+            );
+        }
+    }
+
+    let mut rows = 0usize;
+    let scan = picasa_core::direct::scan_direct_streaming(
+        &root,
+        u32::MAX,
+        6,
+        || false,
+        |b| rows += b.rows.len(),
+    );
+
+    assert_eq!(rows, 6, "照片只收前 6 张（内存保护）");
+    assert!(scan.truncated, "到达上限必须标记截断");
+    assert_eq!(scan.top_subdirs.len(), 4, "4 个子文件夹一个都不能少");
+    let counts: std::collections::HashMap<_, _> = scan.dir_counts.into_iter().collect();
+    for d in 0..4 {
+        let shown = scan
+            .top_subdirs
+            .iter()
+            .filter(|(n, _)| n == &format!("d{d}"))
+            .count();
+        assert_eq!(shown, 1, "子目录 d{d} 应出现在树里");
+    }
+    assert!(
+        counts.values().all(|&n| n == 5),
+        "每个子目录的张数都应是完整的 5 张，而不是被上限截断：{counts:?}"
+    );
+}
+
 // ── S2：连续翻页不黑帧（换页保留上一张纹理） ────────────────────────
 
 #[test]

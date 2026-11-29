@@ -58,9 +58,11 @@ const MAX_TEX_PIXELS: u64 = 64 * 1024 * 1024;
 enum DirectScanMsg {
     /// 一批照片 + 本批的「目录 → 张数」增量。
     Batch(Vec<picasa_db::PhotoRow>, Vec<(std::path::PathBuf, u32)>),
-    /// 扫完了（顶层子目录 + 是否截断）。
+    /// 扫完了（顶层子目录 + 全树目录计数 + 是否截断）。
     Done {
         subdirs: Vec<(String, std::path::PathBuf, u32)>,
+        /// 全树「目录 → 图片数」，**不受照片条数上限影响**。
+        counts: Vec<(std::path::PathBuf, u32)>,
         truncated: bool,
         total: usize,
     },
@@ -2494,6 +2496,7 @@ impl OpenPicasaApp {
                         }
                         DirectScanMsg::Done {
                             subdirs,
+                            counts,
                             truncated,
                             total,
                         } => {
@@ -2534,11 +2537,13 @@ impl OpenPicasaApp {
                                     self.direct_tree = Some(node);
                                 }
                             }
-                            // 建树后一次性应用流式期间攒下的目录计数。
+                            // 建树后应用目录计数：Done 给的是**全树完整口径**
+                            // （照片到 2 万张上限后仍继续数目录），直接覆盖流式期间的增量。
+                            self.direct_dir_counts = counts.into_iter().collect();
                             if let Some(tree) = self.direct_tree.as_mut() {
-                                let counts: Vec<(std::path::PathBuf, u32)> =
+                                let all: Vec<(std::path::PathBuf, u32)> =
                                     self.direct_dir_counts.drain().collect();
-                                for (dir, n) in counts {
+                                for (dir, n) in all {
                                     add_tree_counts(tree, &dir, n);
                                 }
                             }
@@ -2548,10 +2553,10 @@ impl OpenPicasaApp {
                             if truncated {
                                 self.lib.toast = Some((
                                     format!(
-                                        "文件夹很大，只显示前 {n} 张（上限 {} 张）",
+                                        "照片超过 {} 张，网格只放前 {n} 张；左栏文件夹仍完整，点进去可看全部",
                                         picasa_core::MAX_DIRECT_PHOTOS
                                     ),
-                                    5.0,
+                                    6.0,
                                 ));
                             }
                             tracing::info!(photos = n, truncated, "直读扫描收尾");
@@ -5903,6 +5908,7 @@ impl OpenPicasaApp {
                     ms = started.elapsed().as_millis() as u64, "直读扫描完成");
                 let _ = tx.send(DirectScanMsg::Done {
                     subdirs,
+                    counts: scan.dir_counts,
                     truncated: scan.truncated,
                     total: 0,
                 });

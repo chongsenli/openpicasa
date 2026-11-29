@@ -32,6 +32,8 @@ use crate::paths;
 /// 直读最多列多少张（防止 160GB 盘无限递归拖慢界面）。
 /// 到达上限即停，并在返回的 `DirectScan` 里标记 `truncated`。
 pub const MAX_DIRECT_PHOTOS: usize = 20_000;
+/// 直读扫描最多走多少个目录（照片到上限后仍继续走目录，这里兜底防爆）。
+pub const MAX_DIRECT_DIRS: usize = 40_000;
 /// 直读默认递归深度：**全树**（用户 2026-11-29 要求「扫描所有子文件夹」）。
 ///
 /// 大目录会扫很久，所以扫描必须流式出图（见 [`scan_direct_streaming`]），
@@ -166,6 +168,11 @@ pub struct DirectScan {
     /// 必须用真实路径：目录名里的 emoji / 组合字符经 NFC 归一化后可能与磁盘上的
     /// 字节不同（实机 `🖼️ 图片` 就是），拼出来的路径 read_dir 会失败 → 点进去空。
     pub top_subdirs: Vec<(String, std::path::PathBuf)>,
+    /// **全树**「目录 → 图片数」（不受照片条数上限影响）。
+    ///
+    /// 照片只收前 `max_photos` 张（内存保护），但左栏的文件夹树必须完整：
+    /// 达到上限后继续以「只走目录」的方式遍历，这里就是那一遍数出来的。
+    pub dir_counts: Vec<(std::path::PathBuf, u32)>,
 }
 
 /// 从文件系统列出一个目录（递归）里的所有图片，合成 `PhotoRow`。
@@ -251,9 +258,13 @@ pub fn scan_direct_streaming(
     let mut st = WalkState {
         pend: Vec::new(),
         batch_counts: std::collections::HashMap::new(),
+        dir_counts: std::collections::HashMap::new(),
         top_subdirs: Vec::new(),
         total: 0,
         truncated: false,
+        dirs_only: false,
+        dirs_seen: 0,
+        max_dirs: MAX_DIRECT_DIRS,
         max_photos,
         max_depth,
         on_batch,
@@ -263,20 +274,31 @@ pub fn scan_direct_streaming(
 
     let mut top_subdirs = st.top_subdirs;
     top_subdirs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut dir_counts: Vec<(PathBuf, u32)> = st.dir_counts.into_iter().collect();
+    dir_counts.sort_by(|a, b| a.0.cmp(&b.0));
     DirectScan {
         rows: Vec::new(), // 照片已全部经批次送出
         truncated: st.truncated,
         top_subdirs,
+        dir_counts,
     }
 }
 
 /// 流式遍历的可变状态（把一长串参数收成一个结构体）。
 struct WalkState<F: FnMut(StreamBatch)> {
     pend: Vec<FileMeta>,
+    /// 本批增量计数（随 `StreamBatch` 送出）。
     batch_counts: std::collections::HashMap<PathBuf, u32>,
+    /// 全树计数（照片到上限后仍然继续累加）。
+    dir_counts: std::collections::HashMap<PathBuf, u32>,
     top_subdirs: Vec<(String, PathBuf)>,
     total: usize,
     truncated: bool,
+    /// 照片已到上限：之后只走目录、只计数，不再收集照片行。
+    dirs_only: bool,
+    /// 走到的目录总数（防止几十万空目录把扫描拖爆）。
+    dirs_seen: usize,
+    max_dirs: usize,
     max_photos: usize,
     max_depth: u32,
     on_batch: F,
@@ -304,11 +326,7 @@ fn walk_stream(
     cancel: &impl Fn() -> bool,
     st: &mut WalkState<impl FnMut(StreamBatch)>,
 ) {
-    if cancel() || st.truncated {
-        return;
-    }
-    if st.total >= st.max_photos {
-        st.truncated = true;
+    if cancel() || st.dirs_seen >= st.max_dirs {
         return;
     }
     let Ok(rd) = fs::read_dir(dir) else {
@@ -319,13 +337,10 @@ fn walk_stream(
         if i % 256 == 0 && cancel() {
             return;
         }
-        if st.total >= st.max_photos {
-            st.truncated = true;
-            return;
-        }
         let path = entry.path();
         let Ok(ft) = entry.file_type() else { continue };
         if ft.is_dir() {
+            st.dirs_seen += 1;
             // 顶层子目录：记真实路径（DirEntry 给的，不做归一化），供树导航。
             if depth == 0 {
                 let name = path
@@ -339,15 +354,24 @@ fn walk_stream(
             if depth < st.max_depth {
                 walk_stream(&path, _root, depth + 1, cancel, st);
             }
-        } else if ft.is_file()
-            && is_image_file(&path)
-            && let Ok(meta) = entry.metadata()
-        {
+        } else if ft.is_file() && is_image_file(&path) {
+            // 计数永远做（左栏要显示整棵子树的真实张数）。
+            *st.dir_counts.entry(dir.to_path_buf()).or_insert(0) += 1;
             *st.batch_counts.entry(dir.to_path_buf()).or_insert(0) += 1;
-            st.pend.push((path, meta));
-            st.total += 1;
-            if st.pend.len() >= STREAM_BATCH {
-                st.flush();
+            if st.dirs_only {
+                // 照片已达上限：只数不吃内存，目录树继续走完。
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                st.pend.push((path, meta));
+                st.total += 1;
+                if st.total >= st.max_photos {
+                    st.truncated = true;
+                    st.dirs_only = true;
+                }
+                if st.pend.len() >= STREAM_BATCH {
+                    st.flush();
+                }
             }
         }
     }
@@ -420,6 +444,8 @@ pub fn scan_direct(
         rows,
         truncated,
         top_subdirs,
+        // 非流式入口不做「只走目录」的第二遍，计数就是本次收到的这些。
+        dir_counts: Vec::new(),
     }
 }
 
