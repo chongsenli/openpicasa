@@ -44,6 +44,13 @@ const INDEX_RUN_GAP: std::time::Duration = std::time::Duration::from_secs(3);
 /// 判定必须用 `<=`（含本行），否则「返回上级」会被误判成 DB 文件夹、点了没反应。
 pub(crate) const FS_PARENT_ROW_ID: i64 = -1_000_000_000;
 
+/// 查看器纹理的安全上限（超过才降采样，见 P0-2 A 方案）。
+///
+/// 64 MP：一张 8000×8000 的 RGBA 是 256 MB 显存，再大就有风险；
+/// 长边 16384 是 egui/GPU 的常见纹理上限。
+const MAX_TEX_EDGE: u32 = 16_384;
+const MAX_TEX_PIXELS: u64 = 64 * 1024 * 1024;
+
 /// M6 直读后台扫描的流式回报。
 ///
 /// 大目录全树递归要好几秒，必须边扫边送：`Batch` 是增量，
@@ -204,6 +211,13 @@ pub struct OpenPicasaApp {
     /// 上一次**扫描完成并上屏**的直读根。用于幂等护栏：同一个根不再重扫
     /// （否则树重建导致的点击漂移会把扫描变成死循环）。
     direct_loaded_root: Option<String>,
+    /// M6 P0-1：查看器预取缓存（已解码、尚未上传的相邻图）。
+    ///
+    /// 只在这一张被 `jump_to` 命中时**同步**上传，做到「翻页不黑屏」。
+    /// 上限 `PREFETCH_CAP` 张，超出的直接丢弃（不缓存），控制内存。
+    viewer_prefetch: Vec<(i64, u32, u32, Vec<u8>)>,
+    /// 已经发出预取请求、还没回来的照片 id（避免重复排队）。
+    viewer_prefetch_pending: std::collections::HashSet<i64>,
     /// 流式扫描期间累积的「目录 → 张数」。树在 `Done` 时才建，
     /// 所以批次里的计数先攒在这里，建树后一次性应用。
     direct_dir_counts: std::collections::HashMap<std::path::PathBuf, u32>,
@@ -564,6 +578,8 @@ impl OpenPicasaApp {
             direct_pending_root: None,
             direct_cancel: None,
             direct_tree: None,
+            viewer_prefetch: Vec::new(),
+            viewer_prefetch_pending: Default::default(),
             direct_loaded_root: None,
             direct_dir_counts: Default::default(),
             direct_children_rx: None,
@@ -2456,10 +2472,7 @@ impl OpenPicasaApp {
                             //
                             // 按**祖先链**累加：树旁显示的是「点进去会看到多少张」，
                             // 父节点必须是整棵子树的总数，不能只算直接子文件。
-                            let root_p = self
-                                .lib
-                                .direct_root_path()
-                                .map(std::path::PathBuf::from);
+                            let root_p = self.lib.direct_root_path().map(std::path::PathBuf::from);
                             for (dir, n) in counts {
                                 let mut cur = dir;
                                 loop {
@@ -2514,8 +2527,7 @@ impl OpenPicasaApp {
                                         .file_name()
                                         .map(|nm| nm.to_string_lossy().to_string())
                                         .unwrap_or_else(|| raw.clone());
-                                    let mut node =
-                                        picasa_core::DirectTreeNode::new(raw, name, 0);
+                                    let mut node = picasa_core::DirectTreeNode::new(raw, name, 0);
                                     node.set_children(subdirs);
                                     node.expanded = true;
                                     node.photo_count = n as u32;
@@ -2616,34 +2628,15 @@ impl OpenPicasaApp {
                         }
                         continue;
                     }
-                    if let Some(v) = self.viewer.as_mut()
-                        && v.requested_id == Some(photo_id)
-                    {
-                        let img = image::RgbaImage::from_raw(w, h, rgba);
-                        if let Some(img) = img {
-                            // 上传前缩到 2560：一张 24MP 的 RGBA 纹理是 96MB 显存，
-                            // 而我们最多看到 8 倍缩放，2560 长边足够（M1 取舍，见实施说明）。
-                            let small = picasa_imaging::resize_to_fit(&img, 2560);
-                            let size = [small.width() as usize, small.height() as usize];
-                            let color =
-                                egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw());
-                            v.tex_size = vec2(size[0] as f32, size[1] as f32);
-                            v.tex = Some(ctx.load_texture(
-                                format!("viewer-{photo_id}"),
-                                color,
-                                egui::TextureOptions::LINEAR,
-                            ));
-                            // M4 #11：直方图——在缩小的图上算（2560 长边已保留全部
-                            // 影调信息；采样到 512² 只是省一次 6 万桶的循环）。
-                            v.histogram = Some(picasa_imaging::histogram(&small));
-                            v.loaded_id = Some(photo_id);
-                            // 拿到真实尺寸后按「适应窗口」重新定 zoom——但只在
-                            // 用户还没手动缩放过时；否则会抢掉刚按下的 100% / +。
-                            if !v.user_zoomed {
-                                v.fit_pending = true;
-                            }
+                    // M6 P0-1：预取回来的图不是当前这张 → 进缓存，等翻到它时零延迟上传。
+                    if self.viewer.as_ref().and_then(|v| v.requested_id) != Some(photo_id) {
+                        if self.viewer_prefetch_pending.remove(&photo_id) {
+                            self.push_prefetch(photo_id, w, h, rgba);
                         }
+                        continue;
                     }
+                    self.viewer_prefetch_pending.remove(&photo_id);
+                    self.upload_viewer_texture(ctx, photo_id, w, h, rgba);
                 }
                 // 终态事件（扫描跑完 / 索引被删）必须**立刻落屏**，不等 150 ms 节流：
                 // 这是用户判断"到底索引成没成"的那一眼，晚一帧他就去点别的了。
@@ -2954,11 +2947,11 @@ impl OpenPicasaApp {
                 return;
             }
             KeyAction::Next => {
-                self.nudge_viewer(1);
+                self.nudge_viewer(ctx, 1);
                 return;
             }
             KeyAction::Prev => {
-                self.nudge_viewer(-1);
+                self.nudge_viewer(ctx, -1);
                 return;
             }
             _ => {}
@@ -3021,7 +3014,7 @@ impl OpenPicasaApp {
     }
 
     /// 查看器翻一页，并把网格选中跟到这一张。
-    fn nudge_viewer(&mut self, delta: isize) {
+    fn nudge_viewer(&mut self, ctx: &egui::Context, delta: isize) {
         let Some(v) = self.viewer.as_ref() else {
             return;
         };
@@ -3034,6 +3027,129 @@ impl OpenPicasaApp {
             v.jump_to(next);
         }
         self.lib.click_select(next, false, false);
+        self.ensure_viewer_image(ctx);
+    }
+
+    /// 从索引库读一张照片的 EXIF 摘要（P0-3）。读不到就是 `None`，界面写「未入库」。
+    fn exif_for(&self, photo_id: i64) -> Option<picasa_db::PhotoExif> {
+        let db = self.lib.db.clone();
+        let db = db.lock().ok()?;
+        db.photo_exif(photo_id).ok()
+    }
+
+    /// M6 P0-1：换页后立刻让当前图落屏。
+    ///
+    /// 顺序：预取缓存命中 → 零延迟直传；否则排队请求，并顺手预取左右邻居。
+    fn ensure_viewer_image(&mut self, ctx: &egui::Context) {
+        let Some(row) = self
+            .viewer
+            .as_ref()
+            .and_then(|v| self.lib.photos.get(v.index))
+            .cloned()
+        else {
+            return;
+        };
+        // 命中预取：同步上传，翻页不黑屏。
+        if let Some(pos) = self
+            .viewer_prefetch
+            .iter()
+            .position(|(id, _, _, _)| *id == row.id)
+        {
+            let (id, w, h, rgba) = self.viewer_prefetch.remove(pos);
+            self.viewer_prefetch_pending.remove(&id);
+            self.upload_viewer_texture(ctx, id, w, h, rgba);
+        } else {
+            let exif = self.exif_for(row.id);
+            let direct = self.lib.direct_root.is_some();
+            if let Some(v) = self.viewer.as_mut() {
+                viewer::ensure_loaded(v, &row, &self.service, exif.as_ref(), direct);
+            }
+        }
+        // 预取左右邻居（各一张）。只预取、不等待；结果进缓存或被丢弃。
+        let index = self.viewer.as_ref().map(|v| v.index).unwrap_or(0);
+        for off in [1isize, -1isize] {
+            let n = index as isize + off;
+            if n < 0 || n >= self.lib.photos.len() as isize {
+                continue;
+            }
+            let Some(p) = self.lib.photos.get(n as usize) else {
+                continue;
+            };
+            if self.viewer_prefetch.iter().any(|(id, _, _, _)| *id == p.id)
+                || self.viewer_prefetch_pending.contains(&p.id)
+            {
+                continue;
+            }
+            self.viewer_prefetch_pending.insert(p.id);
+            self.service.request(picasa_core::thumbs::ThumbJob {
+                photo_id: p.id,
+                path: p.abs_path(),
+                kind: picasa_core::thumbs::JobKind::Viewer,
+            });
+        }
+    }
+
+    /// 预取缓存入库：只留最近 2 张，且像素过多（> 24 MP）的直接丢弃。
+    ///
+    /// 24 MP 的 RGBA 是 96 MB，两张就是 192 MB——再多就不值当，
+    /// 宁可翻到这个邻居时重新解一次（不黑屏，只是慢半拍）。
+    fn push_prefetch(&mut self, photo_id: i64, w: u32, h: u32, rgba: Vec<u8>) {
+        const PREFETCH_CAP: usize = 2;
+        const PREFETCH_MAX_PIXELS: u64 = 24 * 1024 * 1024;
+        if w as u64 * h as u64 > PREFETCH_MAX_PIXELS {
+            return;
+        }
+        self.viewer_prefetch.retain(|(id, _, _, _)| *id != photo_id);
+        self.viewer_prefetch.push((photo_id, w, h, rgba));
+        while self.viewer_prefetch.len() > PREFETCH_CAP {
+            self.viewer_prefetch.remove(0);
+        }
+    }
+
+    /// 把一张已解码的 RGBA 上传成查看器纹理（P0-2：真原像素优先）。
+    fn upload_viewer_texture(
+        &mut self,
+        ctx: &egui::Context,
+        photo_id: i64,
+        w: u32,
+        h: u32,
+        rgba: Vec<u8>,
+    ) {
+        let Some(v) = self.viewer.as_mut() else {
+            return;
+        };
+        if let Some(img) = image::RgbaImage::from_raw(w, h, rgba) {
+            let pixels = w as u64 * h as u64;
+            let over = w > MAX_TEX_EDGE || h > MAX_TEX_EDGE || pixels > MAX_TEX_PIXELS;
+            let (tex_img, scale) = if over {
+                let s = (MAX_TEX_EDGE as f64 / w.max(h) as f64)
+                    .min(((MAX_TEX_PIXELS as f64) / pixels as f64).sqrt())
+                    .clamp(0.0, 1.0);
+                let nw = ((w as f64 * s).round() as u32).max(1);
+                let nh = ((h as f64 * s).round() as u32).max(1);
+                (
+                    image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle),
+                    s as f32,
+                )
+            } else {
+                (img, 1.0)
+            };
+            let size = [tex_img.width() as usize, tex_img.height() as usize];
+            v.tex_size = vec2(size[0] as f32, size[1] as f32);
+            v.tex = Some(ctx.load_texture(
+                format!("viewer-{photo_id}"),
+                egui::ColorImage::from_rgba_unmultiplied(size, tex_img.as_raw()),
+                egui::TextureOptions::LINEAR,
+            ));
+            v.tex_scale = scale;
+            v.original_size = (w, h);
+            let hist_src = picasa_imaging::resize_to_fit(&tex_img, 512);
+            v.histogram = Some(picasa_imaging::histogram(&hist_src));
+            v.loaded_id = Some(photo_id);
+            if !v.user_zoomed {
+                v.fit_pending = true;
+            }
+        }
     }
 
     /// 退出查看器。网格选中改成最后看的那一张（B10）。
@@ -3070,10 +3186,33 @@ impl OpenPicasaApp {
     fn open_viewer(&mut self, index: usize) {
         let mut v = Viewer::new(index);
         v.info_open = self.lib.prefs.viewer_info_open;
+        v.scroll_page = self.lib.prefs.viewer_scroll_page;
         // VW-11：背景档位读偏好（产品既有深 / 浅，不扩展档位——§11 #2 未裁定）。
         v.bg = crate::viewer::Bg::from_code(self.lib.prefs.viewer_bg);
         if let Some(row) = self.lib.photos.get(index) {
-            viewer::ensure_loaded(&mut v, row, &self.service);
+            let exif = self.exif_for(row.id);
+            let direct = self.lib.direct_root.is_some();
+            viewer::ensure_loaded(&mut v, row, &self.service, exif.as_ref(), direct);
+            // 打开时也顺手预取邻居，第一次按方向键就不用等。
+            for off in [1isize, -1isize] {
+                let n = index as isize + off;
+                if n < 0 || n >= self.lib.photos.len() as isize {
+                    continue;
+                }
+                if let Some(p) = self.lib.photos.get(n as usize) {
+                    if self.viewer_prefetch.iter().any(|(id, _, _, _)| *id == p.id)
+                        || self.viewer_prefetch_pending.contains(&p.id)
+                    {
+                        continue;
+                    }
+                    self.viewer_prefetch_pending.insert(p.id);
+                    self.service.request(picasa_core::thumbs::ThumbJob {
+                        photo_id: p.id,
+                        path: p.abs_path(),
+                        kind: picasa_core::thumbs::JobKind::Viewer,
+                    });
+                }
+            }
         }
         self.viewer = Some(v);
     }
@@ -3904,9 +4043,20 @@ impl OpenPicasaApp {
 
     fn draw_viewer(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
+        // M6 P0-3：EXIF 先取（短锁读索引库），再借 viewer —— 避免借用冲突。
+        let viewer_exif = {
+            let id = self
+                .viewer
+                .as_ref()
+                .map(|v| v.index)
+                .and_then(|i| self.lib.photos.get(i))
+                .map(|row| row.id);
+            id.and_then(|id| self.exif_for(id))
+        };
+        let viewer_direct = self.lib.direct_root.is_some();
         if let Some(v) = self.viewer.as_mut() {
             if let Some(row) = self.lib.photos.get(v.index) {
-                viewer::ensure_loaded(v, row, &self.service);
+                viewer::ensure_loaded(v, row, &self.service, viewer_exif.as_ref(), viewer_direct);
                 // 并排比较（M4 #11 / M5-VW-10）：只在**真的存在下一张**时排队右侧图。
                 // 序列末尾按 C 不画假比较图（viewer::layout 的窗格由同一判定决定）。
                 if v.compare_active(self.lib.photos.len())
@@ -3994,9 +4144,9 @@ impl OpenPicasaApp {
             match action {
                 Some(ViewerAction::Close) => self.close_viewer(),
                 Some(ViewerAction::Reveal) => self.reveal_selected(),
-                Some(ViewerAction::Next) => self.nudge_viewer(1),
-                Some(ViewerAction::Prev) => self.nudge_viewer(-1),
-                Some(ViewerAction::JumpTo(i)) => self.jump_viewer_to(i),
+                Some(ViewerAction::Next) => self.nudge_viewer(ui.ctx(), 1),
+                Some(ViewerAction::Prev) => self.nudge_viewer(ui.ctx(), -1),
+                Some(ViewerAction::JumpTo(i)) => self.jump_viewer_to(ui.ctx(), i),
                 Some(ViewerAction::ToggleInfo) => {
                     if let Some(v) = self.viewer.as_mut() {
                         v.toggle_info();
@@ -4060,7 +4210,7 @@ impl OpenPicasaApp {
     }
 
     /// 胶片条 / 程序接口：跳到序列第 `index` 张（越界忽略）。
-    fn jump_viewer_to(&mut self, index: usize) {
+    fn jump_viewer_to(&mut self, ctx: &egui::Context, index: usize) {
         if index >= self.lib.photos.len() {
             return;
         }
@@ -4072,6 +4222,7 @@ impl OpenPicasaApp {
         }
         v.jump_to(index);
         self.lib.click_select(index, false, false);
+        self.ensure_viewer_image(ctx);
     }
 
     fn draw_overlays(&mut self, ui: &mut egui::Ui) {
@@ -4086,6 +4237,7 @@ impl OpenPicasaApp {
                 &ctx,
                 &theme,
                 self.lib.prefs.appearance,
+                self.lib.prefs.viewer_scroll_page,
                 &mut self.settings_open,
             ) {
                 match action {
@@ -4101,6 +4253,13 @@ impl OpenPicasaApp {
                     crate::settings::SettingsAction::AddFolder => {
                         // 与顶栏「导入」同一函数：系统选目录 + 同一套 intake 规则。
                         self.add_folder();
+                    }
+                    crate::settings::SettingsAction::SetViewerScrollPage(page) => {
+                        self.lib.prefs.viewer_scroll_page = page;
+                        self.lib.mark_prefs_dirty();
+                        if let Some(v) = self.viewer.as_mut() {
+                            v.scroll_page = page;
+                        }
                     }
                     crate::settings::SettingsAction::SetAppearance(appearance) => {
                         // 正式主题设置：写既有 preferences，重启保持。
@@ -5151,7 +5310,6 @@ impl OpenPicasaApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
 
-
         // 错误横幅（`AC-SH-ERROR`）：查看器内**不叠**这条红条——它会压在原图上，
         // 而查看器自己的失败反馈走信息栏 / toast。库存错误等退出查看器后仍然可见。
         if error_banner_visible(self.viewer.is_some(), self.lib.last_error.as_deref())
@@ -5620,7 +5778,9 @@ impl OpenPicasaApp {
 
     /// 当前所有「直接读文件」根（从 settings 的 `m6_direct_root:*` 键读回）。
     fn direct_roots(&self) -> Vec<String> {
-        let Ok(db) = self.lib.db() else { return Vec::new() };
+        let Ok(db) = self.lib.db() else {
+            return Vec::new();
+        };
         self.lib
             .root_paths()
             .into_iter()
@@ -5769,7 +5929,9 @@ impl OpenPicasaApp {
 
     /// `add_folder_choice` 对话框确认后真正登记 root（先索引 / 直接读文件二选一）。
     fn commit_add_folder(&mut self) {
-        let Some(dir) = self.add_folder_choice.take() else { return };
+        let Some(dir) = self.add_folder_choice.take() else {
+            return;
+        };
         let direct = self.add_folder_direct;
         let wanted = picasa_core::paths::canonical_string(&dir);
         let existing: Vec<String> = self
@@ -6138,8 +6300,7 @@ pub fn folder_ctx_items(is_root: bool) -> Vec<&'static str> {
 #[cfg(test)]
 mod m6_direct_nav_tests {
     use super::{
-        FS_PARENT_ROW_ID, direct_scan_needed, find_direct_node, find_direct_node_mut,
-        is_fs_dir_id,
+        FS_PARENT_ROW_ID, direct_scan_needed, find_direct_node, find_direct_node_mut, is_fs_dir_id,
     };
 
     /// 幂等护栏：同一个根扫描完成后不再重扫（死循环的根治点）。
@@ -6149,7 +6310,11 @@ mod m6_direct_nav_tests {
         // 已加载同一个根、无在途扫描 → 不重扫（这是断掉死循环的关键）。
         assert!(!direct_scan_needed(Some(root), None, root));
         // 换了目录 → 必须扫。
-        assert!(direct_scan_needed(Some(root), None, "/Volumes/Expansion/202609"));
+        assert!(direct_scan_needed(
+            Some(root),
+            None,
+            "/Volumes/Expansion/202609"
+        ));
         // 从没加载过 → 要扫。
         assert!(direct_scan_needed(None, None, root));
         // **正在扫同一个目标 → 不要再发起**（否则会取消自己，永远扫不完）。
@@ -6171,7 +6336,10 @@ mod m6_direct_nav_tests {
 
         assert!(find_direct_node(&root, "/a").is_some());
         assert!(find_direct_node(&root, "/a/b").is_some());
-        assert!(find_direct_node(&root, "/a/b/c").is_some(), "最深一层也要能找到");
+        assert!(
+            find_direct_node(&root, "/a/b/c").is_some(),
+            "最深一层也要能找到"
+        );
         assert!(find_direct_node(&root, "/a/zzz").is_none());
         // 可变版同样要能定位到深层节点（展开箭头回填 children 依赖它）。
         assert!(find_direct_node_mut(&mut root, "/a/b/c").is_some());
