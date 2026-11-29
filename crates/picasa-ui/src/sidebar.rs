@@ -1607,12 +1607,15 @@ fn render_tree_rows(
                     ));
                 }
 
-                if resp.clicked()
-                    && let Some(id) = row.folder_id
-                {
+                // M6：`folder_id` 为 None 的行也要能点 —— 那是「还没建索引的关注根」
+                // （例如用「不走索引」导入的文件夹）。早先 `if let Some(id)` 会把它
+                // 直接跳过，用户看到行在那儿但点不动。
+                // 用 0 占位：`is_fs_dir_id(0)` 为 false，App 会走
+                // `find_direct_root_for(path)` 判定它是不是直读根。
+                if resp.clicked() {
                     actions.push(SidebarAction::OpenFolder {
                         path: row.path.clone(),
-                        id,
+                        id: row.folder_id.unwrap_or(0),
                     });
                 }
                 if resp.secondary_clicked() {

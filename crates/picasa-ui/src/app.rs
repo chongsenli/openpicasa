@@ -3556,8 +3556,17 @@ impl OpenPicasaApp {
                 }
                 // M6：换到索引视图 = 离开直读，丢掉直读树（重新导入时会重建）。
                 if self.lib.direct_root_path().is_none() {
+                    let was_direct = self.direct_tree.is_some();
                     self.direct_tree = None;
                     self.direct_children_rx = None;
+                    self.direct_loaded_root = None;
+                    // **必须立刻重建 DB 树**：`set_view` 清直读时把 FS 行清空了并置了
+                    // `tree_dirty`，但 `flush_reload` 只认 `reload_dirty`，
+                    // 不主动重建的话左栏「文件夹」组会整个空掉（用户实机：
+                    // 点「回到图库」→ 刚才打开的文件夹消失了）。
+                    if was_direct && let Err(e) = self.lib.reload_tree() {
+                        tracing::warn!(error = %e, "退出直读后重建目录树失败");
+                    }
                 }
                 // IDX-22 P1：「本视图 N」跟着范围走，换视图必须重算。
                 self.sidebar_groups_dirty = true;
