@@ -2748,6 +2748,7 @@ dependencies = [
  "jpeg-decoder",
  "kamadak-exif",
  "rawler",
+ "rayon",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
