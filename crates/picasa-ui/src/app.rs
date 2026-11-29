@@ -204,6 +204,8 @@ pub struct OpenPicasaApp {
 
     /// M6 P1 S14：幻灯片下一张的推进时刻（egui time，秒）。`0` = 还没起表。
     slideshow_next_at: f64,
+    /// M6 P1 S9–S12：照片编辑台（打开时覆盖整个窗口）。
+    editor: Option<crate::editor::Editor>,
     /// M6 直读：后台列目录的返回通道（避免 UI 线程 read_dir 卡死）。
     direct_rx: Option<Receiver<DirectScanMsg>>,
     /// 当前正在后台列的根（防止过期结果覆盖新视图）。
@@ -585,6 +587,7 @@ impl OpenPicasaApp {
             viewer_prefetch: Vec::new(),
             viewer_prefetch_pending: Default::default(),
             slideshow_next_at: 0.0,
+            editor: None,
             direct_loaded_root: None,
             direct_dir_counts: Default::default(),
             direct_children_rx: None,
@@ -2840,6 +2843,13 @@ impl OpenPicasaApp {
         if self.confirm_trash.is_some() {
             return;
         }
+        // 编辑台也是模态：开着时只认 Esc（关台），别让 ←/→/空格 串到底层图库。
+        if self.editor.is_some() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.editor = None;
+            }
+            return;
+        }
         let in_viewer = self.viewer.is_some();
         for action in shortcuts::collect_ex(ctx, in_viewer, self.input_focus_prev) {
             if in_viewer {
@@ -3275,6 +3285,44 @@ impl OpenPicasaApp {
         }
     }
 
+    /// M6 P1 S9：打开照片编辑台。
+    ///
+    /// 对象 = 查看器里的当前张，否则当前选中，否则第一张。解码在 UI 线程做
+    /// 一次（打开编辑台是低频动作，几千像素的图要几百毫秒，可以接受）；
+    /// 之后所有调整都在内存里重放指令，不碰文件。
+    fn open_editor(&mut self) {
+        let target = self
+            .viewer
+            .as_ref()
+            .and_then(|v| self.lib.photos.get(v.index))
+            .cloned()
+            .or_else(|| {
+                self.lib
+                    .photos
+                    .iter()
+                    .find(|p| self.lib.selection.contains(&p.id))
+                    .cloned()
+            })
+            .or_else(|| self.lib.photos.first().cloned());
+        let Some(row) = target else {
+            self.lib.toast = Some(("先选一张照片再编辑".into(), 2.0));
+            return;
+        };
+        if self.lib.direct_root.is_some() {
+            // 直读的照片不在索引库，但编辑台只读原文件、不写库，所以允许打开。
+            // 这里只提示「结果要靠另存副本带出去」。
+            tracing::info!(name = %row.name, "直读模式打开编辑台");
+        }
+        match picasa_imaging::decode_oriented(&row.abs_path()) {
+            Ok(img) => {
+                self.editor = Some(crate::editor::Editor::new(row.id, row.name.clone(), img));
+            }
+            Err(e) => {
+                self.lib.toast = Some((format!("打不开这张图：{e}"), 3.0));
+            }
+        }
+    }
+
     /// M6 P1 S14：进入幻灯片播放。
     ///
     /// 起点 = 当前选中的那张（没有选中就从第一张）。播放复用查看器的图片管线
@@ -3511,6 +3559,8 @@ impl OpenPicasaApp {
                         TopbarAction::AddFolder => self.add_folder(),
                         // M6 P1 S14：从当前选中（没有就从第一张）起播。
                         TopbarAction::Slideshow => self.start_slideshow(),
+                        // M6 P1 S9：打开照片编辑台。
+                        TopbarAction::Edit => self.open_editor(),
                         TopbarAction::Placeholder(text) => {
                             self.lib.toast = Some((text.to_string(), 2.5));
                         }
@@ -4216,6 +4266,40 @@ impl OpenPicasaApp {
             DiagAction::Refresh => {}
         }
         self.diag_dirty = true;
+    }
+
+    /// M6 P1 S9–S12：编辑台覆盖层。优先于查看器与图库。
+    fn draw_editor(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
+        let Some(ed) = self.editor.as_mut() else {
+            return;
+        };
+        let out = crate::editor::show(ui, ed, &theme);
+
+        // 另存副本：全尺寸重放指令后写到**用户刚选的路径**，原文件与照片目录都不写
+        //（`21` §P1 保存口径 / R-1「照片目录零写入」）。
+        if let Some(path) = out.save_as {
+            let (src, ops) = match self.editor.as_ref() {
+                Some(ed) => (ed.src.clone(), ed.stack.ops().to_vec()),
+                None => return,
+            };
+            match crate::editor::save_result(&src, &ops, &path) {
+                Ok(()) => {
+                    let name = path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    self.lib.toast = Some((format!("已另存：{name}"), 3.0));
+                }
+                Err(e) => self.lib.toast = Some((e, 4.0)),
+            }
+        }
+        if let Some(msg) = out.toast {
+            tracing::info!(msg = %msg, "编辑台");
+        }
+        if out.close {
+            self.editor = None;
+        }
     }
 
     fn draw_viewer(&mut self, ui: &mut egui::Ui) {
@@ -6417,7 +6501,9 @@ impl eframe::App for OpenPicasaApp {
             self.open_initial = None;
         }
 
-        if self.viewer.is_some() {
+        if self.editor.is_some() {
+            self.draw_editor(ui);
+        } else if self.viewer.is_some() {
             self.draw_viewer(ui);
         } else {
             self.draw_library(ui);

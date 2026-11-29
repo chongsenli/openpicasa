@@ -591,6 +591,8 @@ mod tests {
                 decoder_ver: 0,
                 eff_taken_at: 1,
                 starred: false,
+                rating: 0,
+                flag: false,
             })
             .collect();
         assert_eq!(thumb_ids_in(&rows).len(), IN_LIST_MAX);
@@ -616,6 +618,8 @@ mod tests {
                 decoder_ver: 0,
                 eff_taken_at: 1,
                 starred: false,
+                rating: 0,
+                flag: false,
             })
             .collect();
         rows[0].thumb_state = ThumbState::Pending as i64;

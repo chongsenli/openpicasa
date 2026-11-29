@@ -80,8 +80,10 @@ pub enum TopbarAction {
     ToggleSidebar,
     /// 导入 = 添加关注文件夹（既有 `add_folder` 流程）
     AddFolder,
-    /// 占位入口（编辑）：App 用 toast 说明，不做假功能
+    /// 占位入口：App 用 toast 说明，不做假功能（M6 后已无入口使用）
     Placeholder(&'static str),
+    /// M6 P1 S9：打开照片编辑台。
+    Edit,
     /// M6 P1 S14：进入幻灯片播放（从当前选中/第一张起）。
     Slideshow,
     /// 视图模式三选一（原「视图」菜单的三项）
@@ -326,8 +328,7 @@ pub fn show(
     // 导入是真实入口；幻灯片 / 编辑是**可见未接通**（`M5-TB-03`～04 /
     // `AC-XX-UNCONNECTED`），两者的悬停与点击反馈都由
     // [`unconnected_entries`] 提供，避免文案散落两处。
-    // 幻灯片在 M6 已接通，占位表里只剩「编辑」一条。
-    let (edit_tip, edit_msg) = unconnected_entries()[0];
+    // M6：幻灯片与编辑都接通了，占位表为空。
     let action_btns: &[(Rect, Icon, &'static str, Option<TopbarAction>)] = &[
         (
             import_r,
@@ -347,8 +348,8 @@ pub fn show(
         (
             edit_r,
             Icon::Edit,
-            edit_tip,
-            Some(TopbarAction::Placeholder(edit_msg)),
+            "编辑：打开照片编辑台",
+            Some(TopbarAction::Edit),
         ),
     ];
     for (r, icon, tip, action) in action_btns {
@@ -894,10 +895,11 @@ fn draw_search(
 /// 顶栏里**可见但未接通**的入口：`(悬停文案, 点击后的 toast)`。
 ///
 /// `M5-TB-04` / `M5-XX-01` / `AC-XX-UNCONNECTED`：M5 口径下幻灯片与编辑
-/// 都只能给「下一版开放」类反馈。**M6 已接通幻灯片**（`21` §P1 / docs/24 S14），
-/// 所以现在只剩「编辑」一条；编辑台仍按原口径不接假功能。
-pub fn unconnected_entries() -> [(&'static str, &'static str); 1] {
-    [("编辑（下一版开放）", "编辑将在下一版开放")]
+/// 都只能给「下一版开放」类反馈。**M6 已把两个入口都接通**（`21` §P1：
+/// 幻灯片 → docs/24 S14，编辑 → S9–S12），所以这个表现在是空的。
+/// 保留函数与空表，是为了让「不得假装可用」的断言仍有一条可查的出处。
+pub fn unconnected_entries() -> [(&'static str, &'static str); 0] {
+    []
 }
 
 /// 「…」菜单的可见项（纯函数，便于单测锁定 M5 的入口集合）。
@@ -1300,17 +1302,10 @@ mod m41_tests {
                 .all(|a| !matches!(a, TopbarAction::Placeholder(_))),
             "未点击时不应产生「下一版开放」：{all:?}"
         );
-        // M6 P1 S14 起幻灯片已接通（`21` §P1 / docs/24 S14），占位入口只剩编辑。
-        // 编辑台的「下一版开放」口径不变：不能换成「进入编辑」这种假装可用的句子。
+        // M6 P1 起幻灯片（S14）与编辑台（S9–S12）都已接通，占位表为空：
+        // 顶栏不该再有任何「下一版开放」的假功能入口。
         let entries = unconnected_entries();
-        assert_eq!(entries.len(), 1, "M6 后只剩「编辑」一个未接通入口");
-        for (tip, msg) in entries {
-            assert!(tip.contains("下一版开放"), "悬停文案不对：{tip}");
-            assert!(msg.contains("下一版开放"), "点击反馈不对：{msg}");
-            for banned in ["已打开", "进入编辑", "开始播放", "正在播放"] {
-                assert!(!msg.contains(banned), "不许假装可用：{msg}");
-            }
-        }
+        assert!(entries.is_empty(), "M6 后不应还有未接通入口：{entries:?}");
     }
 
     /// `AC-SORT-THUMBS`：排序键齐全、当前键带「✓」、降序再加「↓」，

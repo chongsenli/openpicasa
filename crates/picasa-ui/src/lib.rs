@@ -24,6 +24,7 @@ pub mod atlas;
 pub mod capture;
 pub mod copy_text;
 pub mod diagnostics;
+pub mod editor;
 pub mod grid;
 pub mod icons;
 pub mod icons_lucide;

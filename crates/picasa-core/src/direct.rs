@@ -238,6 +238,8 @@ fn make_rows(files: Vec<FileMeta>) -> Vec<PhotoRow> {
                 decoder_ver: 0,
                 eff_taken_at: mtime_s,
                 starred: false,
+                rating: 0,
+                flag: false,
             }
         })
         .collect()
@@ -433,6 +435,8 @@ pub fn scan_direct(
                 decoder_ver: 0,
                 eff_taken_at: mtime_s,
                 starred: false,
+                rating: 0,
+                flag: false,
             }
         })
         .collect();

@@ -1,0 +1,840 @@
+//! M6 P1 S9–S12：照片编辑的非破坏性指令栈与像素实现。
+//!
+//! 两条硬约束（`docs/21` §P1「保存口径」）：
+//!
+//! 1. **照片目录零写入、不改原文件**。编辑只以「可逆指令」存在内存/库里，
+//!    要文件就用导出或另存副本写新文件；绝不照搬 `.picasaoriginals` 那套
+//!    把原图挪走再写回修改版的流程。
+//! 2. 每个操作都能撤销/重做，因此全部实现成**纯函数**：
+//!    `apply(img, op) -> img`，栈只记 `EditOp`，预览与导出走同一条路径
+//!    （预览只是先缩到小尺寸再重放，避免预览和成品不一致）。
+
+use image::{Rgba, RgbaImage};
+use rayon::prelude::*;
+
+/// 一次编辑动作。全部作用在「当前结果」上，顺序敏感。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EditOp {
+    /// 旋转 90°（`cw = true` 顺时针）。
+    Rotate90 { cw: bool },
+    FlipH,
+    FlipV,
+    /// 补光 0..=1：抬暗部、不动高光。
+    FillLight(f32),
+    /// 高光 -1..=1：负值压高光（找回天空细节），正值提亮。
+    Highlights(f32),
+    /// 阴影 -1..=1。
+    Shadows(f32),
+    /// 色温 -1..=1：负值偏蓝（冷），正值偏黄（暖）。
+    Temperature(f32),
+    /// 饱和度 -1..=1。
+    Saturation(f32),
+    /// 对比度 -1..=1。
+    Contrast(f32),
+    /// 自动对比度：按 1%–99% 分位拉伸。
+    AutoContrast,
+    /// 自动调色：按通道均值做灰世界白平衡。
+    AutoColor,
+    /// 锐化 0..=1（3×3 反锐化掩模）。
+    Sharpen(f32),
+    /// 胶片颗粒 0..=1（确定性伪随机，同一张图每次一样）。
+    Grain(f32),
+    /// 褐色 0..=1。
+    Sepia(f32),
+    /// 黑白。
+    Bw,
+    /// 暖化 0..=1（整体偏橙）。
+    Warmth(f32),
+    /// 着色：`hue` 弧度、`amount` 0..=1。
+    Tint { hue: f32, amount: f32 },
+    /// 柔焦 0..=1（模糊后按比例与原图混合）。
+    SoftFocus(f32),
+    /// 辉光 0..=1（亮部模糊叠加）。
+    Glow(f32),
+    /// 滤镜黑白 0..=1：高对比黑白（带一点冷调）。
+    FilterBw(f32),
+    /// 局部黑白：以 `(cx, cy)` 归一化圆心、`r` 归一化半径保留彩色，其余去色。
+    PartialBw { cx: f32, cy: f32, r: f32, feather: f32 },
+    /// 渐变着色 0..=1：从上到下由着色过渡到原色。
+    GradientTint { hue: f32, amount: f32 },
+}
+
+/// 中文名（编辑台左侧列表与撤销提示共用）。
+pub fn op_label(op: &EditOp) -> &'static str {
+    match op {
+        EditOp::Rotate90 { cw: true } => "向右旋转 90°",
+        EditOp::Rotate90 { cw: false } => "向左旋转 90°",
+        EditOp::FlipH => "水平翻转",
+        EditOp::FlipV => "垂直翻转",
+        EditOp::FillLight(_) => "补光",
+        EditOp::Highlights(_) => "高光",
+        EditOp::Shadows(_) => "阴影",
+        EditOp::Temperature(_) => "色温",
+        EditOp::Saturation(_) => "饱和度",
+        EditOp::Contrast(_) => "对比度",
+        EditOp::AutoContrast => "自动对比度",
+        EditOp::AutoColor => "自动调色",
+        EditOp::Sharpen(_) => "锐化",
+        EditOp::Grain(_) => "胶片颗粒",
+        EditOp::Sepia(_) => "褐色",
+        EditOp::Bw => "黑白",
+        EditOp::Warmth(_) => "暖化",
+        EditOp::Tint { .. } => "着色",
+        EditOp::SoftFocus(_) => "柔焦",
+        EditOp::Glow(_) => "辉光",
+        EditOp::FilterBw(_) => "滤镜黑白",
+        EditOp::PartialBw { .. } => "局部黑白",
+        EditOp::GradientTint { .. } => "渐变着色",
+    }
+}
+
+/// 参数型操作的当前值（编辑台滑杆回显用）；非参数操作返回 `None`。
+pub fn op_value(op: &EditOp) -> Option<f32> {
+    Some(match *op {
+        EditOp::FillLight(v)
+        | EditOp::Highlights(v)
+        | EditOp::Shadows(v)
+        | EditOp::Temperature(v)
+        | EditOp::Saturation(v)
+        | EditOp::Contrast(v)
+        | EditOp::Sharpen(v)
+        | EditOp::Grain(v)
+        | EditOp::Sepia(v)
+        | EditOp::Warmth(v)
+        | EditOp::SoftFocus(v)
+        | EditOp::Glow(v)
+        | EditOp::FilterBw(v) => v,
+        _ => return None,
+    })
+}
+
+/// 可撤销的编辑栈：`ops` 是已生效的指令，`redo` 是被撤销待重做的。
+#[derive(Clone, Debug, Default)]
+pub struct EditStack {
+    ops: Vec<EditOp>,
+    redo: Vec<EditOp>,
+}
+
+impl EditStack {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 压入一条指令（会清空 redo 分支，与常见编辑器一致）。
+    pub fn push(&mut self, op: EditOp) {
+        self.ops.push(op);
+        self.redo.clear();
+    }
+
+    pub fn undo(&mut self) -> Option<EditOp> {
+        let op = self.ops.pop()?;
+        self.redo.push(op);
+        Some(op)
+    }
+
+    pub fn redo(&mut self) -> Option<EditOp> {
+        let op = self.redo.pop()?;
+        self.ops.push(op);
+        Some(op)
+    }
+
+    /// 同一种操作的判定（旋转只看是不是旋转，不看方向）。
+    ///
+    /// Picasa 的滑杆是「一种调整一条」，反复拖同一个滑杆不该叠成一串。
+    fn same_kind(a: &EditOp, b: &EditOp) -> bool {
+        std::mem::discriminant(a) == std::mem::discriminant(b)
+            || matches!((a, b), (EditOp::Rotate90 { .. }, EditOp::Rotate90 { .. }))
+    }
+
+    /// 同类操作已存在就替换值，否则压入新的一条。返回它在下标栈里的位置。
+    ///
+    /// 这是编辑台滑杆的唯一入口：拖「补光」滑杆改的是同一条指令，
+    /// 撤销一次就回到编辑前，而不是要按五次撤销。
+    pub fn upsert(&mut self, op: EditOp) -> usize {
+        if let Some(i) = self.ops.iter().position(|x| Self::same_kind(x, &op)) {
+            if self.ops[i] == op {
+                return i;
+            }
+            self.ops[i] = op;
+            self.redo.clear();
+            return i;
+        }
+        self.ops.push(op);
+        self.redo.clear();
+        self.ops.len() - 1
+    }
+
+    pub fn reset(&mut self) {
+        self.ops.clear();
+        self.redo.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.ops.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    pub fn ops(&self) -> &[EditOp] {
+        &self.ops
+    }
+
+    /// 上一条指令的名字（撤销按钮的 tooltip）。
+    pub fn last_label(&self) -> Option<&'static str> {
+        self.ops.last().map(op_label)
+    }
+}
+
+// ---------------------------------------------------------------- 像素实现
+
+#[inline]
+fn clamp_u8(v: f32) -> u8 {
+    v.clamp(0.0, 255.0) as u8
+}
+
+#[inline]
+fn luma(p: &Rgba<u8>) -> f32 {
+    // Rec.601 亮度：黑白/饱和度都按这个权重，和 Picasa 的观感一致。
+    0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+}
+
+fn map_rgb(img: &RgbaImage, f: impl Fn(u8, u8, u8) -> (u8, u8, u8) + Sync) -> RgbaImage {
+    let mut out = img.clone();
+    out.as_mut().par_chunks_mut(4).for_each(|px| {
+        let (r, g, b) = f(px[0], px[1], px[2]);
+        px[0] = r;
+        px[1] = g;
+        px[2] = b;
+    });
+    out
+}
+
+/// 单通道 LUT。
+fn lut(img: &RgbaImage, table: &[u8; 256]) -> RgbaImage {
+    map_rgb(img, |r, g, b| (table[r as usize], table[g as usize], table[b as usize]))
+}
+
+fn fill_light(img: &RgbaImage, t: f32) -> RgbaImage {
+    let t = t.clamp(0.0, 1.0);
+    let mut table = [0u8; 256];
+    for (i, slot) in table.iter_mut().enumerate() {
+        let v = i as f32;
+        // 暗部权重 1，亮部权重 0：只抬阴影，高光不动。
+        let w = (1.0 - v / 255.0).powi(2);
+        *slot = clamp_u8(v + t * 90.0 * w);
+    }
+    lut(img, &table)
+}
+
+fn highlights(img: &RgbaImage, t: f32) -> RgbaImage {
+    let t = t.clamp(-1.0, 1.0);
+    let mut table = [0u8; 256];
+    for (i, slot) in table.iter_mut().enumerate() {
+        let v = i as f32;
+        let w = (v / 255.0).powi(2);
+        *slot = clamp_u8(v + t * 70.0 * w);
+    }
+    lut(img, &table)
+}
+
+fn shadows(img: &RgbaImage, t: f32) -> RgbaImage {
+    let t = t.clamp(-1.0, 1.0);
+    let mut table = [0u8; 256];
+    for (i, slot) in table.iter_mut().enumerate() {
+        let v = i as f32;
+        let w = (1.0 - v / 255.0).powi(2);
+        *slot = clamp_u8(v + t * 70.0 * w);
+    }
+    lut(img, &table)
+}
+
+fn contrast(img: &RgbaImage, c: f32) -> RgbaImage {
+    let c = c.clamp(-1.0, 1.0);
+    let k = 1.0 + c * 0.9;
+    let mut table = [0u8; 256];
+    for (i, slot) in table.iter_mut().enumerate() {
+        *slot = clamp_u8(128.0 + (i as f32 - 128.0) * k);
+    }
+    lut(img, &table)
+}
+
+fn saturation(img: &RgbaImage, s: f32) -> RgbaImage {
+    let k = 1.0 + s.clamp(-1.0, 1.0);
+    map_rgb(img, move |r, g, b| {
+        let p = Rgba([r, g, b, 255]);
+        let y = luma(&p);
+        (
+            clamp_u8(y + (r as f32 - y) * k),
+            clamp_u8(y + (g as f32 - y) * k),
+            clamp_u8(y + (b as f32 - y) * k),
+        )
+    })
+}
+
+fn temperature(img: &RgbaImage, t: f32) -> RgbaImage {
+    let t = t.clamp(-1.0, 1.0);
+    let dr = t * 28.0;
+    let db = -t * 28.0;
+    map_rgb(img, move |r, g, b| {
+        (clamp_u8(r as f32 + dr), g, clamp_u8(b as f32 + db))
+    })
+}
+
+fn auto_contrast(img: &RgbaImage) -> RgbaImage {
+    // 1%–99% 分位：避免单个死白/死黑像素把拉伸拉飞。
+    let mut hist = [0u32; 256];
+    for p in img.pixels() {
+        hist[luma(p).round().clamp(0.0, 255.0) as usize] += 1;
+    }
+    let total: u32 = hist.iter().sum();
+    if total == 0 {
+        return img.clone();
+    }
+    let lo_cut = (total as f32 * 0.01) as u32;
+    let hi_cut = (total as f32 * 0.99) as u32;
+    let mut acc = 0u32;
+    let mut lo = 0usize;
+    let mut hi = 255usize;
+    for (i, n) in hist.iter().enumerate() {
+        acc += n;
+        if acc >= lo_cut {
+            lo = i;
+            break;
+        }
+    }
+    acc = 0;
+    for (i, n) in hist.iter().enumerate() {
+        acc += n;
+        if acc >= hi_cut {
+            hi = i;
+            break;
+        }
+    }
+    if hi <= lo {
+        return img.clone();
+    }
+    let span = (hi - lo) as f32;
+    let mut table = [0u8; 256];
+    for (i, slot) in table.iter_mut().enumerate() {
+        *slot = clamp_u8((i as f32 - lo as f32) * 255.0 / span);
+    }
+    lut(img, &table)
+}
+
+fn auto_color(img: &RgbaImage) -> RgbaImage {
+    // 灰世界：把各通道均值拉回同一个亮度。
+    let mut sum = [0f64; 3];
+    let n = img.pixels().len().max(1) as f64;
+    for p in img.pixels() {
+        sum[0] += p[0] as f64;
+        sum[1] += p[1] as f64;
+        sum[2] += p[2] as f64;
+    }
+    let mean = [sum[0] / n, sum[1] / n, sum[2] / n];
+    let target = (mean[0] + mean[1] + mean[2]) / 3.0;
+    let gain = [
+        if mean[0] > 1.0 { target / mean[0] } else { 1.0 },
+        if mean[1] > 1.0 { target / mean[1] } else { 1.0 },
+        if mean[2] > 1.0 { target / mean[2] } else { 1.0 },
+    ];
+    // 半强度：全强度会过冷过艳，观感不自然。
+    let g = [1.0 + (gain[0] - 1.0) * 0.5, 1.0 + (gain[1] - 1.0) * 0.5, 1.0 + (gain[2] - 1.0) * 0.5];
+    map_rgb(img, move |r, g_, b| {
+        (
+            clamp_u8(r as f32 * g[0] as f32),
+            clamp_u8(g_ as f32 * g[1] as f32),
+            clamp_u8(b as f32 * g[2] as f32),
+        )
+    })
+}
+
+fn sepia(img: &RgbaImage, t: f32) -> RgbaImage {
+    let t = t.clamp(0.0, 1.0);
+    map_rgb(img, move |r, g, b| {
+        let (r, g, b) = (r as f32, g as f32, b as f32);
+        let sr = 0.393 * r + 0.769 * g + 0.189 * b;
+        let sg = 0.349 * r + 0.686 * g + 0.168 * b;
+        let sb = 0.272 * r + 0.534 * g + 0.131 * b;
+        (
+            clamp_u8(r + (sr - r) * t),
+            clamp_u8(g + (sg - g) * t),
+            clamp_u8(b + (sb - b) * t),
+        )
+    })
+}
+
+fn bw(img: &RgbaImage) -> RgbaImage {
+    map_rgb(img, |r, g, b| {
+        let y = luma(&Rgba([r, g, b, 255]));
+        (clamp_u8(y), clamp_u8(y), clamp_u8(y))
+    })
+}
+
+fn warmth(img: &RgbaImage, t: f32) -> RgbaImage {
+    let t = t.clamp(0.0, 1.0);
+    map_rgb(img, move |r, g, b| {
+        (
+            clamp_u8(r as f32 + 18.0 * t),
+            clamp_u8(g as f32 + 6.0 * t),
+            clamp_u8(b as f32 - 16.0 * t),
+        )
+    })
+}
+
+/// HSV 着色：把整幅图按 `hue` 染色，`amount` 控制强度。
+fn tint(img: &RgbaImage, hue: f32, amount: f32) -> RgbaImage {
+    let amount = amount.clamp(0.0, 1.0);
+    let (tr, tg, tb) = hue_rgb(hue);
+    map_rgb(img, move |r, g, b| {
+        let y = luma(&Rgba([r, g, b, 255]));
+        // 用亮度调制色相，保留明暗层次。
+        let k = amount * 0.55;
+        (
+            clamp_u8(r as f32 * (1.0 - k) + tr as f32 * y * k * 1.4),
+            clamp_u8(g as f32 * (1.0 - k) + tg as f32 * y * k * 1.4),
+            clamp_u8(b as f32 * (1.0 - k) + tb as f32 * y * k * 1.4),
+        )
+    })
+}
+
+fn hue_rgb(hue: f32) -> (u8, u8, u8) {
+    let h = (hue.rem_euclid(std::f32::consts::TAU)) / std::f32::consts::TAU;
+    let h6 = h * 6.0;
+    let x = 1.0 - (h6 % 2.0 - 1.0).abs();
+    let (r, g, b) = match h6 as i32 {
+        0 => (1.0, x, 0.0),
+        1 => (x, 1.0, 0.0),
+        2 => (0.0, 1.0, x),
+        3 => (0.0, x, 1.0),
+        4 => (x, 0.0, 1.0),
+        _ => (1.0, 0.0, x),
+    };
+    (
+        (r * 255.0) as u8,
+        (g * 255.0) as u8,
+        (b * 255.0) as u8,
+    )
+}
+
+/// 3×3 盒式模糊（可重复叠加近似高斯），内部复用。
+fn box_blur(img: &RgbaImage, radius: u32) -> RgbaImage {
+    if radius == 0 {
+        return img.clone();
+    }
+    let (w, h) = img.dimensions();
+    let mut src = img.clone();
+    for _ in 0..radius {
+        let mut out = RgbaImage::new(w, h);
+        out.as_mut().par_chunks_mut(4).enumerate().for_each(|(i, px)| {
+            let x = (i as u32 % w) as i32;
+            let y = (i as u32 / w) as i32;
+            let mut acc = [0u32; 3];
+            let mut n = 0u32;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let sx = (x + dx).clamp(0, w as i32 - 1) as u32;
+                    let sy = (y + dy).clamp(0, h as i32 - 1) as u32;
+                    let p = src.get_pixel(sx, sy);
+                    acc[0] += p[0] as u32;
+                    acc[1] += p[1] as u32;
+                    acc[2] += p[2] as u32;
+                    n += 1;
+                }
+            }
+            px[0] = (acc[0] / n) as u8;
+            px[1] = (acc[1] / n) as u8;
+            px[2] = (acc[2] / n) as u8;
+            px[3] = 255;
+        });
+        src = out;
+    }
+    src
+}
+
+fn sharpen(img: &RgbaImage, t: f32) -> RgbaImage {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.001 {
+        return img.clone();
+    }
+    let blurred = box_blur(img, 1);
+    let mut out = img.clone();
+    out.as_mut().par_chunks_mut(4).enumerate().for_each(|(i, px)| {
+        let b = blurred.get_pixel(min_x(i, img.width()), i as u32 / img.width());
+        for c in 0..3 {
+            let v = px[c] as f32 + (px[c] as f32 - b[c] as f32) * (1.5 * t);
+            px[c] = clamp_u8(v);
+        }
+    });
+    out
+}
+
+#[inline]
+fn min_x(i: usize, w: u32) -> u32 {
+    (i as u32) % w
+}
+
+fn grain(img: &RgbaImage, t: f32) -> RgbaImage {
+    let t = t.clamp(0.0, 1.0);
+    let amp = t * 26.0;
+    let mut out = img.clone();
+    out.as_mut().par_chunks_mut(4).enumerate().for_each(|(i, px)| {
+        // 确定性伪随机：同一像素同一张图每次一样，预览与导出才一致。
+        let mut s = (i as u64).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        s ^= s >> 33;
+        let n = ((s % 2000) as f32 / 1000.0 - 1.0) * amp;
+        for c in 0..3 {
+            px[c] = clamp_u8(px[c] as f32 + n);
+        }
+    });
+    out
+}
+
+fn soft_focus(img: &RgbaImage, t: f32) -> RgbaImage {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.001 {
+        return img.clone();
+    }
+    let blurred = box_blur(img, 3);
+    let mut out = img.clone();
+    out.as_mut().par_chunks_mut(4).enumerate().for_each(|(i, px)| {
+        let b = blurred.get_pixel(min_x(i, img.width()), i as u32 / img.width());
+        for c in 0..3 {
+            px[c] = clamp_u8(px[c] as f32 * (1.0 - t * 0.7) + b[c] as f32 * t * 0.7);
+        }
+    });
+    out
+}
+
+fn glow(img: &RgbaImage, t: f32) -> RgbaImage {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.001 {
+        return img.clone();
+    }
+    let blurred = box_blur(img, 4);
+    let mut out = img.clone();
+    out.as_mut().par_chunks_mut(4).enumerate().for_each(|(i, px)| {
+        let b = blurred.get_pixel(min_x(i, img.width()), i as u32 / img.width());
+        for c in 0..3 {
+            // 屏幕混合：只让亮部发亮。
+            let base = px[c] as f32 / 255.0;
+            let add = b[c] as f32 / 255.0;
+            let scr = 1.0 - (1.0 - base) * (1.0 - add);
+            px[c] = clamp_u8((base + (scr - base) * t) * 255.0);
+        }
+    });
+    out
+}
+
+fn filter_bw(img: &RgbaImage, t: f32) -> RgbaImage {
+    let t = t.clamp(0.0, 1.0);
+    map_rgb(img, move |r, g, b| {
+        let y = luma(&Rgba([r, g, b, 255]));
+        // 高对比 + 轻微冷调（滤镜黑白的「滤镜感」）。
+        let y = 128.0 + (y - 128.0) * (1.0 + 0.55 * t);
+        let mix = t;
+        (
+            clamp_u8(y * (1.0 - mix) + (y - 6.0) * mix + 6.0 - 6.0 * mix),
+            clamp_u8(y),
+            clamp_u8(y + 8.0 * mix),
+        )
+    })
+}
+
+fn partial_bw(img: &RgbaImage, cx: f32, cy: f32, r: f32, feather: f32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return img.clone();
+    }
+    let feather = feather.clamp(0.01, 1.0);
+    let mut out = img.clone();
+    out.as_mut().par_chunks_mut(4).enumerate().for_each(|(i, px)| {
+        let x = ((i as u32 % w) as f32 / w as f32 - cx) / r.max(0.01);
+        let y = ((i as u32 / w) as f32 / h as f32 - cy) / r.max(0.01);
+        let d = (x * x + y * y).sqrt();
+        // d <= 1 保留彩色；1..1+feather 过渡；更远全灰。
+        let keep = if d <= 1.0 {
+            1.0
+        } else if d >= 1.0 + feather {
+            0.0
+        } else {
+            1.0 - (d - 1.0) / feather
+        };
+        let y_l = luma(&Rgba([px[0], px[1], px[2], 255]));
+        for c in 0..3 {
+            px[c] = clamp_u8(px[c] as f32 * keep + y_l * (1.0 - keep));
+        }
+    });
+    out
+}
+
+fn gradient_tint(img: &RgbaImage, hue: f32, amount: f32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return img.clone();
+    }
+    let amount = amount.clamp(0.0, 1.0);
+    let (tr, tg, tb) = hue_rgb(hue);
+    let mut out = img.clone();
+    out.as_mut().par_chunks_mut(4).enumerate().for_each(|(i, px)| {
+        let y = (i as u32 / w) as f32 / h as f32;
+        let k = amount * y * 0.7;
+        let y_l = luma(&Rgba([px[0], px[1], px[2], 255]));
+        px[0] = clamp_u8(px[0] as f32 * (1.0 - k) + tr as f32 * y_l * k);
+        px[1] = clamp_u8(px[1] as f32 * (1.0 - k) + tg as f32 * y_l * k);
+        px[2] = clamp_u8(px[2] as f32 * (1.0 - k) + tb as f32 * y_l * k);
+    });
+    out
+}
+
+/// 应用一条指令。
+pub fn apply(img: &RgbaImage, op: &EditOp) -> RgbaImage {
+    match *op {
+        EditOp::Rotate90 { cw: true } => image::imageops::rotate90(img),
+        EditOp::Rotate90 { cw: false } => image::imageops::rotate270(img),
+        EditOp::FlipH => image::imageops::flip_horizontal(img),
+        EditOp::FlipV => image::imageops::flip_vertical(img),
+        EditOp::FillLight(t) => fill_light(img, t),
+        EditOp::Highlights(t) => highlights(img, t),
+        EditOp::Shadows(t) => shadows(img, t),
+        EditOp::Temperature(t) => temperature(img, t),
+        EditOp::Saturation(s) => saturation(img, s),
+        EditOp::Contrast(c) => contrast(img, c),
+        EditOp::AutoContrast => auto_contrast(img),
+        EditOp::AutoColor => auto_color(img),
+        EditOp::Sharpen(t) => sharpen(img, t),
+        EditOp::Grain(t) => grain(img, t),
+        EditOp::Sepia(t) => sepia(img, t),
+        EditOp::Bw => bw(img),
+        EditOp::Warmth(t) => warmth(img, t),
+        EditOp::Tint { hue, amount } => tint(img, hue, amount),
+        EditOp::SoftFocus(t) => soft_focus(img, t),
+        EditOp::Glow(t) => glow(img, t),
+        EditOp::FilterBw(t) => filter_bw(img, t),
+        EditOp::PartialBw { cx, cy, r, feather } => partial_bw(img, cx, cy, r, feather),
+        EditOp::GradientTint { hue, amount } => gradient_tint(img, hue, amount),
+    }
+}
+
+/// 依次应用整条栈（导出/全尺寸渲染用）。
+pub fn apply_all(img: &RgbaImage, ops: &[EditOp]) -> RgbaImage {
+    let mut cur = img.clone();
+    for op in ops {
+        cur = apply(&cur, op);
+    }
+    cur
+}
+
+/// 预览渲染：先把原图缩到 `max_edge` 以内再重放，保证拖滑杆时不卡。
+///
+/// **预览与导出走同一份 `apply`**，不做第二套近似算法。
+pub fn render_preview(img: &RgbaImage, ops: &[EditOp], max_edge: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let base = if w.max(h) > max_edge && max_edge > 0 {
+        let scale = max_edge as f32 / w.max(h) as f32;
+        let nw = ((w as f32 * scale).round() as u32).max(1);
+        let nh = ((h as f32 * scale).round() as u32).max(1);
+        image::imageops::resize(img, nw, nh, image::imageops::FilterType::Triangle)
+    } else {
+        img.clone()
+    };
+    apply_all(&base, ops)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat(r: u8, g: u8, b: u8) -> RgbaImage {
+        let mut img = RgbaImage::new(4, 3);
+        for p in img.pixels_mut() {
+            *p = Rgba([r, g, b, 255]);
+        }
+        img
+    }
+
+    #[test]
+    fn stack_undo_redo_roundtrip() {
+        let mut s = EditStack::new();
+        assert!(!s.can_undo());
+        s.push(EditOp::Bw);
+        s.push(EditOp::Contrast(0.5));
+        assert_eq!(s.ops().len(), 2);
+        assert_eq!(s.last_label(), Some("对比度"));
+        assert_eq!(s.undo(), Some(EditOp::Contrast(0.5)));
+        assert!(s.can_redo());
+        assert_eq!(s.undo(), Some(EditOp::Bw));
+        assert!(!s.can_undo());
+        assert_eq!(s.redo(), Some(EditOp::Bw));
+        // 压入新指令会清掉 redo 分支
+        s.push(EditOp::Sepia(0.4));
+        assert!(!s.can_redo());
+    }
+
+    #[test]
+    fn upsert_replaces_same_kind_instead_of_stacking() {
+        let mut s = EditStack::new();
+        let i = s.upsert(EditOp::FillLight(0.2));
+        assert_eq!(i, 0);
+        let i = s.upsert(EditOp::FillLight(0.7));
+        assert_eq!(i, 0, "同一个滑杆应就地改值");
+        assert_eq!(s.ops().len(), 1);
+        assert_eq!(s.ops()[0], EditOp::FillLight(0.7));
+        // 旋转也算同类：改成反方向是替换而不是再压一条
+        let i = s.upsert(EditOp::Rotate90 { cw: true });
+        assert_eq!(i, 1);
+        let i = s.upsert(EditOp::Rotate90 { cw: false });
+        assert_eq!(i, 1);
+        assert_eq!(s.ops().len(), 2);
+        // 不同类别仍各自一条
+        s.upsert(EditOp::Saturation(0.5));
+        assert_eq!(s.ops().len(), 3);
+    }
+
+    #[test]
+    fn rotate_and_flip_swap_dimensions() {
+        let img = RgbaImage::new(4, 3);
+        let r = apply(&img, &EditOp::Rotate90 { cw: true });
+        assert_eq!(r.dimensions(), (3, 4));
+        let l = apply(&img, &EditOp::Rotate90 { cw: false });
+        assert_eq!(l.dimensions(), (3, 4));
+        // 翻转不换尺寸
+        assert_eq!(apply(&img, &EditOp::FlipH).dimensions(), (4, 3));
+        assert_eq!(apply(&img, &EditOp::FlipV).dimensions(), (4, 3));
+    }
+
+    #[test]
+    fn bw_makes_channels_equal() {
+        let out = apply(&flat(200, 40, 10), &EditOp::Bw);
+        let p = out.get_pixel(0, 0);
+        assert_eq!(p[0], p[1]);
+        assert_eq!(p[1], p[2]);
+    }
+
+    #[test]
+    fn saturation_minus_one_is_gray() {
+        let out = apply(&flat(200, 40, 10), &EditOp::Saturation(-1.0));
+        let p = out.get_pixel(0, 0);
+        assert!(p[0].abs_diff(p[1]) <= 1, "去饱和后应接近灰：{p:?}");
+    }
+
+    #[test]
+    fn temperature_shifts_channels() {
+        let warm = apply(&flat(120, 120, 120), &EditOp::Temperature(1.0));
+        let p = warm.get_pixel(0, 0);
+        assert!(p[0] > 120 && p[2] < 120, "暖色应提红压蓝：{p:?}");
+        let cool = apply(&flat(120, 120, 120), &EditOp::Temperature(-1.0));
+        let p = cool.get_pixel(0, 0);
+        assert!(p[0] < 120 && p[2] > 120, "冷色应压红提蓝：{p:?}");
+    }
+
+    #[test]
+    fn fill_light_only_lifts_shadows() {
+        let dark = apply(&flat(10, 10, 10), &EditOp::FillLight(1.0));
+        let bright = apply(&flat(250, 250, 250), &EditOp::FillLight(1.0));
+        assert!(dark.get_pixel(0, 0)[0] > 10, "暗部应被抬起");
+        assert_eq!(bright.get_pixel(0, 0)[0], 250, "高光不该动");
+    }
+
+    #[test]
+    fn auto_contrast_stretches_range() {
+        let mut img = RgbaImage::new(300, 1);
+        for (i, p) in img.pixels_mut().enumerate() {
+            // 全部挤在中灰附近：40..=60
+            let v = 40 + (i % 21) as u8;
+            *p = Rgba([v, v, v, 255]);
+        }
+        let out = apply(&img, &EditOp::AutoContrast);
+        let min = out.pixels().map(|p| p[0]).min().unwrap();
+        let max = out.pixels().map(|p| p[0]).max().unwrap();
+        assert!(max - min > 150, "动态范围应被拉开：{min}..{max}");
+    }
+
+    #[test]
+    fn auto_color_neutralizes_cast() {
+        let out = apply(&flat(120, 100, 80), &EditOp::AutoColor);
+        let p = out.get_pixel(0, 0);
+        let spread = (p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2])) as i32;
+        assert!(spread < 40, "偏色应被压回：{p:?}");
+    }
+
+    #[test]
+    fn grain_is_deterministic() {
+        let img = flat(128, 128, 128);
+        let a = apply(&img, &EditOp::Grain(0.6));
+        let b = apply(&img, &EditOp::Grain(0.6));
+        assert_eq!(a.as_raw(), b.as_raw(), "同图同参数必须逐像素一致");
+    }
+
+    #[test]
+    fn partial_bw_keeps_center_color() {
+        let mut img = RgbaImage::new(20, 20);
+        for p in img.pixels_mut() {
+            *p = Rgba([200, 40, 10, 255]);
+        }
+        let out = apply(
+            &img,
+            &EditOp::PartialBw { cx: 0.5, cy: 0.5, r: 0.4, feather: 0.1 },
+        );
+        // 中心保留彩色
+        let c = out.get_pixel(10, 10);
+        assert!(c[0] > c[1], "中心应保留色彩：{c:?}");
+        // 角落去色
+        let corner = out.get_pixel(0, 0);
+        assert_eq!(corner[0], corner[1], "角落应去色：{corner:?}");
+    }
+
+    #[test]
+    fn preview_and_full_apply_agree_on_small_image() {
+        // 小图不缩放，预览必须与全尺寸逐像素一致（预览不撒谎）。
+        let img = flat(90, 120, 60);
+        let ops = [EditOp::Contrast(0.3), EditOp::Sepia(0.5)];
+        let full = apply_all(&img, &ops);
+        let prev = render_preview(&img, &ops, 1600);
+        assert_eq!(full.as_raw(), prev.as_raw());
+    }
+
+    #[test]
+    fn preview_downscales_large_images() {
+        let img = RgbaImage::new(400, 200);
+        let prev = render_preview(&img, &[], 100);
+        assert_eq!(prev.dimensions(), (100, 50));
+    }
+
+    #[test]
+    fn labels_cover_every_op() {
+        // 每个变体都要有中文名，编辑台列表才不会出现空行。
+        for op in [
+            EditOp::Rotate90 { cw: true },
+            EditOp::Rotate90 { cw: false },
+            EditOp::FlipH,
+            EditOp::FlipV,
+            EditOp::FillLight(0.5),
+            EditOp::Highlights(0.5),
+            EditOp::Shadows(-0.5),
+            EditOp::Temperature(0.5),
+            EditOp::Saturation(0.5),
+            EditOp::Contrast(0.5),
+            EditOp::AutoContrast,
+            EditOp::AutoColor,
+            EditOp::Sharpen(0.5),
+            EditOp::Grain(0.5),
+            EditOp::Sepia(0.5),
+            EditOp::Bw,
+            EditOp::Warmth(0.5),
+            EditOp::Tint { hue: 3.0, amount: 0.5 },
+            EditOp::SoftFocus(0.5),
+            EditOp::Glow(0.5),
+            EditOp::FilterBw(0.5),
+            EditOp::PartialBw { cx: 0.5, cy: 0.5, r: 0.3, feather: 0.1 },
+            EditOp::GradientTint { hue: 1.0, amount: 0.5 },
+        ] {
+            assert!(!op_label(&op).is_empty(), "{op:?} 缺中文名");
+        }
+    }
+}
