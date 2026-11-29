@@ -494,6 +494,15 @@ pub struct Viewer {
     /// 用户裁决（2026-11-29）「默认锁上」；解锁只在本次会话内保留，
     /// 不写进偏好（S8 裁决记录）。
     pub compare_sync: bool,
+    /// M6 P1 S14：幻灯片播放中（全屏黑底、隐藏一切控件、按秒自动翻页）。
+    pub slideshow: bool,
+    /// 幻灯片是否暂停（暂停时 HUD 常显）。
+    pub slideshow_paused: bool,
+    /// 每张停留秒数（1–30，默认 5）。本次会话内记住，不写偏好。
+    pub slideshow_secs: f32,
+    /// 幻灯片 HUD 的自动隐藏计时（秒）。播放中鼠标一动就重置；
+    /// **暂停时恒显**（S14 状态表）。
+    pub slideshow_hud_t: f32,
     pub dims: Option<(u32, u32)>,
     /// 当前照片的标签（只读），由 app 层短锁预取。
     pub tags: Vec<String>,
@@ -531,6 +540,10 @@ impl Viewer {
             compare_tex: None,
             compare_requested: None,
             compare_sync: true,
+            slideshow: false,
+            slideshow_paused: false,
+            slideshow_secs: 5.0,
+            slideshow_hud_t: 0.0,
             dims: None,
             tags: Vec::new(),
             tags_for: None,
@@ -544,6 +557,26 @@ impl Viewer {
     }
 
     /// 当前是否真的处于并排比较（开关打开 + 有第二张）。
+    /// 幻灯片 HUD 这一帧要不要画。
+    ///
+    /// 暂停恒显（用户要操作）；播放中鼠标每动一次把计时清零，2 秒后淡出。
+    pub fn slideshow_hud_visible(&mut self) -> bool {
+        if !self.slideshow {
+            return false;
+        }
+        if self.slideshow_paused {
+            return true;
+        }
+        let dt = 1.0 / 60.0;
+        self.slideshow_hud_t = (self.slideshow_hud_t - dt).max(0.0);
+        self.slideshow_hud_t > 0.0
+    }
+
+    /// 鼠标动了：重置 HUD 计时（S14「鼠标移动出现，静止 2 秒淡出」）。
+    pub fn slideshow_wake_hud(&mut self) {
+        self.slideshow_hud_t = 2.0;
+    }
+
     pub fn compare_active(&self, photo_count: usize) -> bool {
         self.compare && self.compare_available(photo_count)
     }
@@ -626,6 +659,10 @@ pub enum ViewerAction {
     ZoomActual,
     /// M6 P1 S8：并排比较的缩放/平移是否同步（点中缝圆钮切换）。
     ToggleCompareSync,
+    /// M6 P1 S14：幻灯片暂停/继续。
+    ToggleSlideshowPause,
+    /// M6 P1 S14：退出幻灯片（Esc 或 HUD ✕），回到进入前的网格。
+    ExitSlideshow,
 }
 
 /// 缩放读数文案（M6 P0-2：**读数不撒谎**）。
@@ -786,7 +823,12 @@ pub fn show(
     let mut action = None;
     let rect = ui.max_rect();
     let painter = ui.painter_at(rect);
-    let bg = viewer.bg.color(theme);
+    // M6 P1 S14：幻灯片一律黑底（S14「整屏黑底」），不受背景开关影响。
+    let bg = if viewer.slideshow {
+        Color32::BLACK
+    } else {
+        viewer.bg.color(theme)
+    };
     painter.rect_filled(rect, 0.0, bg);
 
     let Some(row) = photos.get(viewer.index) else {
@@ -798,10 +840,18 @@ pub fn show(
     // 原型（v14-light-viewer-info / compare）的顶栏、信息栏、胶片条与底栏说明
     // **始终可见**。旧实现按鼠标静止 3 秒自动隐藏 chrome 并藏光标，导致
     // Linux 截图里只剩一张照片；这里取消空闲计时，也不再改动光标可见性。
-    let chrome_visible = true;
+    // M6 P1 S14：幻灯片是**唯一**允许隐藏控件的地方（S14 注释说明了为什么例外）。
+    // 暂停时 HUD 常显，播放中由 App 按鼠标静止 2 秒淡出。
+    let chrome_visible = !viewer.slideshow;
 
     let compare_active = viewer.compare_active(photos.len());
-    let lay = layout(rect, viewer.info_open, compare_active, theme.dark);
+    // 幻灯片里没有信息栏、不做并排：整屏只有一张图。
+    let lay = layout(
+        rect,
+        viewer.info_open && !viewer.slideshow,
+        compare_active && !viewer.slideshow,
+        theme.dark,
+    );
 
     // ---- V1：照片自身的圆角（亮色大圆角 / 暗色小圆角） ----
     //
@@ -958,7 +1008,7 @@ pub fn show(
             let lock_c = pos2(lay.canvas.center().x, lay.canvas.top() + 24.0);
             let lock_r = 17.0;
             let lock_rect = Rect::from_center_size(lock_c, Vec2::splat(lock_r * 2.0));
-            let lock_resp = ui.interact(lock_rect, ui.id().with("cmp-sync"), Sense::click());
+            let lock_resp = ui.interact(lock_rect, ui.scope_id().with("cmp-sync"), Sense::click());
             if lock_resp.clicked() {
                 action = Some(ViewerAction::ToggleCompareSync);
             }
@@ -1101,6 +1151,91 @@ pub fn show(
                 viewer.user_zoomed = true;
             }
         }
+    }
+
+    // ---- M6 P1 S14：幻灯片 HUD（底部中央：▸/⏸ · 秒数 · ✕）----
+    if viewer.slideshow && viewer.slideshow_hud_visible() {
+        let h = 38.0;
+        let w = 260.0;
+        let hud = Rect::from_center_size(
+            pos2(rect.center().x, rect.bottom() - 44.0),
+            vec2(w, h),
+        );
+        painter.rect_filled(hud, h / 2.0, Color32::from_black_alpha(190));
+        painter.rect_stroke(
+            hud,
+            h / 2.0,
+            Stroke::new(1.0, Color32::from_white_alpha(28)),
+            egui::StrokeKind::Inside,
+        );
+        let cy = hud.center().y;
+        // ⏸ / ▷
+        let play_rect = Rect::from_center_size(pos2(hud.left() + 30.0, cy), Vec2::splat(30.0));
+        let play_resp = ui.interact(play_rect, ui.scope_id().with("ss-play"), Sense::click());
+        let fg = Color32::from_white_alpha(235);
+        if viewer.slideshow_paused {
+            // 三角
+            let c = play_rect.center();
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(c.x - 4.0, c.y - 6.0),
+                    pos2(c.x + 6.0, c.y),
+                    pos2(c.x - 4.0, c.y + 6.0),
+                ],
+                fg,
+                Stroke::NONE,
+            ));
+        } else {
+            let c = play_rect.center();
+            painter.rect_filled(
+                Rect::from_center_size(pos2(c.x - 3.0, c.y), vec2(3.0, 12.0)),
+                1.0,
+                fg,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(pos2(c.x + 3.0, c.y), vec2(3.0, 12.0)),
+                1.0,
+                fg,
+            );
+        }
+        if play_resp.clicked() {
+            action = Some(ViewerAction::ToggleSlideshowPause);
+        }
+        // 秒数
+        painter.text(
+            pos2(hud.left() + 58.0, cy),
+            Align2::LEFT_CENTER,
+            format!("{} 秒/张", viewer.slideshow_secs.round() as i64),
+            FontId::new(12.0, egui::FontFamily::Proportional),
+            Color32::from_white_alpha(200),
+        );
+        // 上/下一张
+        let prev_rect = Rect::from_center_size(pos2(hud.left() + 150.0, cy), Vec2::splat(26.0));
+        let next_rect = Rect::from_center_size(pos2(hud.left() + 182.0, cy), Vec2::splat(26.0));
+        if ui
+            .interact(prev_rect, ui.scope_id().with("ss-prev"), Sense::click())
+            .clicked()
+        {
+            action = Some(ViewerAction::Prev);
+        }
+        if ui
+            .interact(next_rect, ui.scope_id().with("ss-next"), Sense::click())
+            .clicked()
+        {
+            action = Some(ViewerAction::Next);
+        }
+        draw_big_chevron(&painter, prev_rect.center(), false, 80);
+        draw_big_chevron(&painter, next_rect.center(), true, 80);
+        // ✕
+        let close_rect =
+            Rect::from_center_size(pos2(hud.right() - 28.0, cy), Vec2::splat(26.0));
+        if ui
+            .interact(close_rect, ui.scope_id().with("ss-close"), Sense::click())
+            .clicked()
+        {
+            action = Some(ViewerAction::ExitSlideshow);
+        }
+        icons::draw(&painter, Icon::Close, close_rect.shrink(7.0), fg, 1.3);
     }
 
     action
@@ -4306,8 +4441,35 @@ mod tests {
 
     // ---- AC-VW-COMPARE ------------------------------------------------------
 
-    /// 至少两张：按 C 左右并排（当前 + 下一张），两窗格不重叠且都在画布里。
+    /// M6 P1 S14：幻灯片默认不在播放；暂停时 HUD 常显；播放中计时会走完。
     #[test]
+    fn slideshow_defaults_and_hud_visibility() {
+        let mut v = Viewer::new(0);
+        assert!(!v.slideshow, "打开查看器不等于开始播放");
+        assert!(!v.slideshow_paused);
+        assert_eq!(v.slideshow_secs, 5.0, "默认 5 秒/张");
+        // 不在幻灯片里时不画 HUD
+        assert!(!v.slideshow_hud_visible());
+
+        v.slideshow = true;
+        v.slideshow_wake_hud();
+        assert!(v.slideshow_hud_visible(), "刚动过鼠标，HUD 应可见");
+        // 连跑若干帧后淡出（2 秒 = 120 帧）
+        for _ in 0..130 {
+            v.slideshow_hud_visible();
+        }
+        assert!(!v.slideshow_hud_visible(), "静止 2 秒后 HUD 应淡出");
+
+        // 暂停时恒显，且不再递减
+        v.slideshow_paused = true;
+        for _ in 0..300 {
+            assert!(v.slideshow_hud_visible(), "暂停时 HUD 常显");
+        }
+        // 退出幻灯片后不再画 HUD
+        v.slideshow = false;
+        assert!(!v.slideshow_hud_visible());
+    }
+
     /// M6 P1 S8：默认上锁；同步时右图跟着主图放大，解锁后退回适屏。
     #[test]
     fn compare_sync_follows_main_zoom() {
@@ -4343,6 +4505,8 @@ mod tests {
         assert!(Viewer::new(0).compare_sync, "用户裁决：并排比较默认上锁");
     }
 
+    /// 至少两张：按 C 左右并排（当前 + 下一张），两窗格不重叠且都在画布里。
+    #[test]
     fn compare_with_next_splits_panes() {
         let rows = photos(3);
         let mut v = Viewer::new(0);

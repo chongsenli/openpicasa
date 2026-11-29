@@ -80,8 +80,10 @@ pub enum TopbarAction {
     ToggleSidebar,
     /// 导入 = 添加关注文件夹（既有 `add_folder` 流程）
     AddFolder,
-    /// 占位入口（幻灯片 / 编辑）：App 用 toast 说明，不做假功能
+    /// 占位入口（编辑）：App 用 toast 说明，不做假功能
     Placeholder(&'static str),
+    /// M6 P1 S14：进入幻灯片播放（从当前选中/第一张起）。
+    Slideshow,
     /// 视图模式三选一（原「视图」菜单的三项）
     PickViewMode(ViewMode),
     /// 打开排序弹出菜单（由 App 画，位置取按钮 rect）
@@ -324,8 +326,8 @@ pub fn show(
     // 导入是真实入口；幻灯片 / 编辑是**可见未接通**（`M5-TB-03`～04 /
     // `AC-XX-UNCONNECTED`），两者的悬停与点击反馈都由
     // [`unconnected_entries`] 提供，避免文案散落两处。
-    let (slide_tip, slide_msg) = unconnected_entries()[0];
-    let (edit_tip, edit_msg) = unconnected_entries()[1];
+    // 幻灯片在 M6 已接通，占位表里只剩「编辑」一条。
+    let (edit_tip, edit_msg) = unconnected_entries()[0];
     let action_btns: &[(Rect, Icon, &'static str, Option<TopbarAction>)] = &[
         (
             import_r,
@@ -338,8 +340,9 @@ pub fn show(
         (
             slide_r,
             Icon::Slideshow,
-            slide_tip,
-            Some(TopbarAction::Placeholder(slide_msg)),
+            // M6 P1 S14：从「下一版开放」接通为真实播放入口（`21` §P1）。
+            "幻灯片：从当前照片开始播放",
+            Some(TopbarAction::Slideshow),
         ),
         (
             edit_r,
@@ -888,16 +891,13 @@ fn draw_search(
     }
 }
 
-/// 两个**可见但未接通**的顶栏入口：`(悬停文案, 点击后的 toast)`。
+/// 顶栏里**可见但未接通**的入口：`(悬停文案, 点击后的 toast)`。
 ///
-/// `M5-TB-03` / `M5-TB-04` / `M5-XX-01` / `AC-XX-UNCONNECTED`：幻灯片与编辑
-/// 只能给「下一版开放」类反馈，**不得**变成可播放幻灯片或编辑台（两者都是
-/// OUT-C / 非目标）。抽成纯函数是为了让这条口径能被单测直接钉住。
-pub fn unconnected_entries() -> [(&'static str, &'static str); 2] {
-    [
-        ("幻灯片（下一版开放）", "幻灯片将在下一版开放"),
-        ("编辑（下一版开放）", "编辑将在下一版开放"),
-    ]
+/// `M5-TB-04` / `M5-XX-01` / `AC-XX-UNCONNECTED`：M5 口径下幻灯片与编辑
+/// 都只能给「下一版开放」类反馈。**M6 已接通幻灯片**（`21` §P1 / docs/24 S14），
+/// 所以现在只剩「编辑」一条；编辑台仍按原口径不接假功能。
+pub fn unconnected_entries() -> [(&'static str, &'static str); 1] {
+    [("编辑（下一版开放）", "编辑将在下一版开放")]
 }
 
 /// 「…」菜单的可见项（纯函数，便于单测锁定 M5 的入口集合）。
@@ -1260,7 +1260,7 @@ mod m41_tests {
     /// `AC-XX-UNCONNECTED` / `M5-TB-03`～`04`：幻灯片与编辑只有「下一版开放」反馈，
     /// 不是可运行功能。这里跑真实顶栏，逐条点这两个按钮并断言只产出一个 Placeholder 动作。
     #[test]
-    fn m5_slideshow_and_edit_are_unconnected_only() {
+    fn m5_edit_is_unconnected_and_slideshow_is_wired_in_m6() {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, picasa_core::Appearance::Light);
         let mut all = Vec::new();
@@ -1300,10 +1300,10 @@ mod m41_tests {
                 .all(|a| !matches!(a, TopbarAction::Placeholder(_))),
             "未点击时不应产生「下一版开放」：{all:?}"
         );
-        // 两个可见未接通入口的**反馈文案**必须是「下一版开放」类，
-        // 不能换成「已打开幻灯片 / 进入编辑」这种假装可用的句子。
+        // M6 P1 S14 起幻灯片已接通（`21` §P1 / docs/24 S14），占位入口只剩编辑。
+        // 编辑台的「下一版开放」口径不变：不能换成「进入编辑」这种假装可用的句子。
         let entries = unconnected_entries();
-        assert_eq!(entries.len(), 2, "只有幻灯片与编辑两个未接通入口");
+        assert_eq!(entries.len(), 1, "M6 后只剩「编辑」一个未接通入口");
         for (tip, msg) in entries {
             assert!(tip.contains("下一版开放"), "悬停文案不对：{tip}");
             assert!(msg.contains("下一版开放"), "点击反馈不对：{msg}");

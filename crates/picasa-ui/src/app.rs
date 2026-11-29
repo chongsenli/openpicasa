@@ -202,6 +202,8 @@ pub struct OpenPicasaApp {
     paths: AppPaths,
     theme: Theme,
 
+    /// M6 P1 S14：幻灯片下一张的推进时刻（egui time，秒）。`0` = 还没起表。
+    slideshow_next_at: f64,
     /// M6 直读：后台列目录的返回通道（避免 UI 线程 read_dir 卡死）。
     direct_rx: Option<Receiver<DirectScanMsg>>,
     /// 当前正在后台列的根（防止过期结果覆盖新视图）。
@@ -582,6 +584,7 @@ impl OpenPicasaApp {
             direct_tree: None,
             viewer_prefetch: Vec::new(),
             viewer_prefetch_pending: Default::default(),
+            slideshow_next_at: 0.0,
             direct_loaded_root: None,
             direct_dir_counts: Default::default(),
             direct_children_rx: None,
@@ -3015,6 +3018,17 @@ impl OpenPicasaApp {
     }
 
     fn apply_viewer_key(&mut self, action: KeyAction, ctx: &egui::Context) {
+        // M6 P1 S14：幻灯片里 Space 归「暂停/继续」，不穿透到背景开关
+        // （docs/24 RK-03）。其余键照常。
+        let in_slideshow = self.viewer.as_ref().map(|v| v.slideshow).unwrap_or(false);
+        if in_slideshow && matches!(action, KeyAction::ToggleBackground) {
+            if let Some(v) = self.viewer.as_mut() {
+                v.slideshow_paused = !v.slideshow_paused;
+                v.slideshow_wake_hud();
+            }
+            self.slideshow_next_at = 0.0;
+            return;
+        }
         // 翻页 / 退出要改选择集，不能同时借着 viewer。
         match action {
             KeyAction::CloseViewer => {
@@ -3023,10 +3037,13 @@ impl OpenPicasaApp {
             }
             KeyAction::Next => {
                 self.nudge_viewer(ctx, 1);
+                // 手动翻页重置计时（S14「手动翻页，计时重置」）。
+                self.slideshow_next_at = 0.0;
                 return;
             }
             KeyAction::Prev => {
                 self.nudge_viewer(ctx, -1);
+                self.slideshow_next_at = 0.0;
                 return;
             }
             _ => {}
@@ -3258,6 +3275,83 @@ impl OpenPicasaApp {
         }
     }
 
+    /// M6 P1 S14：进入幻灯片播放。
+    ///
+    /// 起点 = 当前选中的那张（没有选中就从第一张）。播放复用查看器的图片管线
+    /// （同一套解码/预取），只是把控件藏起来、按秒自动翻页。
+    fn start_slideshow(&mut self) {
+        let n = self.lib.photos.len();
+        if n == 0 {
+            self.lib.toast = Some(("没有可播放的照片".into(), 2.0));
+            return;
+        }
+        let start = self
+            .lib
+            .anchor
+            .or_else(|| {
+                self.lib
+                    .selection
+                    .iter()
+                    .next()
+                    .and_then(|id| self.lib.photos.iter().position(|p| p.id == *id))
+            })
+            .unwrap_or(0)
+            .min(n - 1);
+        self.open_viewer(start);
+        if let Some(v) = self.viewer.as_mut() {
+            v.slideshow = true;
+            v.slideshow_paused = false;
+            v.info_open = false;
+            v.compare = false;
+            v.slideshow_wake_hud();
+        }
+        self.slideshow_next_at = 0.0;
+    }
+
+    /// M6 P1 S14：每帧推进幻灯片。
+    ///
+    /// - 暂停 / 未在播放 → 什么都不做；
+    /// - 鼠标动了 → 唤醒 HUD（静止 2 秒淡出）；
+    /// - 到点 → 下一张；已经是最后一张就**停住**（S14「不循环」）。
+    fn tick_slideshow(&mut self, ctx: &egui::Context) {
+        let Some(v) = self.viewer.as_mut() else {
+            return;
+        };
+        if !v.slideshow {
+            return;
+        }
+        let moved = ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+        if moved {
+            v.slideshow_wake_hud();
+        }
+        if v.slideshow_paused {
+            self.slideshow_next_at = 0.0;
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let secs = v.slideshow_secs.clamp(1.0, 30.0) as f64;
+        let index = v.index;
+        if self.slideshow_next_at <= 0.0 {
+            self.slideshow_next_at = now + secs;
+        }
+        // 保证继续走帧：暂停判定与 HUD 计时都靠逐帧。
+        ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        if now < self.slideshow_next_at {
+            return;
+        }
+        if index + 1 < self.lib.photos.len() {
+            self.slideshow_next_at = now + secs;
+            self.jump_viewer_to(ctx, index + 1);
+        } else {
+            // 到最后一张：停住并常显 HUD，提示可退出（S14「播放结束」）。
+            if let Some(v) = self.viewer.as_mut() {
+                v.slideshow_paused = true;
+                v.slideshow_wake_hud();
+            }
+            self.slideshow_next_at = 0.0;
+        }
+    }
+
     fn open_viewer(&mut self, index: usize) {
         let mut v = Viewer::new(index);
         v.info_open = self.lib.prefs.viewer_info_open;
@@ -3415,6 +3509,8 @@ impl OpenPicasaApp {
                             ctx.request_repaint();
                         }
                         TopbarAction::AddFolder => self.add_folder(),
+                        // M6 P1 S14：从当前选中（没有就从第一张）起播。
+                        TopbarAction::Slideshow => self.start_slideshow(),
                         TopbarAction::Placeholder(text) => {
                             self.lib.toast = Some((text.to_string(), 2.5));
                         }
@@ -4124,6 +4220,8 @@ impl OpenPicasaApp {
 
     fn draw_viewer(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
+        // M6 P1 S14：先推进幻灯片（到点自动翻页 / 到最后一张停住）。
+        self.tick_slideshow(ui.ctx());
         // M6 P0-3：EXIF 先取（短锁读索引库），再借 viewer —— 避免借用冲突。
         let viewer_exif = {
             let id = self
@@ -4244,6 +4342,20 @@ impl OpenPicasaApp {
                             }
                         }
                     }
+                }
+                // M6 P1 S14：幻灯片暂停/继续。
+                Some(ViewerAction::ToggleSlideshowPause) => {
+                    if let Some(v) = self.viewer.as_mut() {
+                        v.slideshow_paused = !v.slideshow_paused;
+                        if v.slideshow_paused {
+                            v.slideshow_wake_hud();
+                        }
+                    }
+                    self.slideshow_next_at = 0.0;
+                }
+                // M6 P1 S14：退出幻灯片 → 关查看器，回到进入前的网格位置与选中态。
+                Some(ViewerAction::ExitSlideshow) => {
+                    self.close_viewer();
                 }
                 // M6 P1 S8：中缝同步锁。只在会话内保留，不落偏好（用户裁决）。
                 Some(ViewerAction::ToggleCompareSync) => {
