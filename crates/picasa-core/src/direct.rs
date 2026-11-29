@@ -36,6 +36,30 @@ pub const MAX_DIRECT_PHOTOS: usize = 5_000;
 /// 顶层通常就是用户想看的那一组；更深的目录让用户在「导入」时选那个子目录。
 pub const DEFAULT_DIRECT_DEPTH: u32 = 1;
 
+/// 直读照片的稳定 id：由**绝对路径哈希**得出（恒为负数）。
+///
+/// 不能用「扫描序号」当 id：切换目录后序号会从 -1 重新开始，于是新目录的
+/// 第 1 张会命中上一个目录第 1 张残留的纹理与失败缓存 —— 实机表现为
+/// 「很多图片显示解析失败 / 显示的是别的目录的图」。
+/// 用路径哈希后，同一张照片在任何目录、任何一次扫描里 id 都相同，
+/// 纹理缓存与去重集合可以安全复用。
+fn stable_photo_id(path: &Path) -> i64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.to_string_lossy().hash(&mut h);
+    // 取 62 位放进负数段；再避开 FS 目录行占用的 -1e9 附近。
+    let mut v = (h.finish() & 0x3FFF_FFFF_FFFF_FFFF) as i64;
+    if v == 0 {
+        v = 1;
+    }
+    let id = -v;
+    if (-1_100_000_000..=-900_000_000).contains(&id) {
+        id - 2_000_000_000
+    } else {
+        id
+    }
+}
+
 const IMAGE_EXTS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "dib", "tif", "tiff", "webp", "heic",
     "heif", "hif", "avif", "svg", "svgz", "cr2", "cr3", "nef", "arw", "dng", "raf", "orf",
@@ -185,8 +209,7 @@ pub fn scan_direct(
 
     let rows: Vec<PhotoRow> = files
         .into_iter()
-        .enumerate()
-        .map(|(i, (path, meta))| {
+        .map(|(path, meta)| {
             let folder = path.parent().unwrap_or(root);
             let folder_str = paths::canonical_string(folder);
             let mtime_s = meta
@@ -196,7 +219,7 @@ pub fn scan_direct(
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
             PhotoRow {
-                id: -(i as i64) - 1,
+                id: stable_photo_id(&path),
                 folder_id: 0, // 直读行不对应任何 DB 文件夹
                 folder_path: folder_str,
                 name: path
@@ -315,6 +338,29 @@ pub fn list_direct_subdirs(dir: &Path) -> std::io::Result<Vec<(String, PathBuf, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 直读照片 id 必须由路径决定、跨扫描稳定、且全为负数。
+    ///
+    /// 回归锁：早先用「扫描序号」当 id，切换目录后从 -1 重排，新目录的照片会
+    /// 命中上一个目录残留的失败缓存 → 实机「很多图片解析失败」。
+    #[test]
+    fn photo_ids_are_stable_per_path() {
+        let a = Path::new("/x/y/IMG_1.jpg");
+        let b = Path::new("/x/y/IMG_2.jpg");
+        // 同一路径多次调用必须一致（缓存复用依赖它）。
+        assert_eq!(stable_photo_id(a), stable_photo_id(a));
+        // 不同路径必须不同（否则张冠李戴）。
+        assert_ne!(stable_photo_id(a), stable_photo_id(b));
+        // 全为负数，且避开 FS 目录段（-1e9 附近）。
+        for p in [a, b, Path::new("/z.png")] {
+            let id = stable_photo_id(p);
+            assert!(id < 0, "必须是负数：{id}");
+            assert!(
+                !(-1_100_000_000..=-900_000_000).contains(&id),
+                "不能落进 FS 目录行 id 段：{id}"
+            );
+        }
+    }
 
     #[test]
     fn negative_ids_never_collide_with_db_ids() {
