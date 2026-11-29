@@ -203,6 +203,37 @@ fn collect_images(
     }
 }
 
+/// 列出一个目录下的一层子目录（名称 + 绝对路径 + 是否有更深子目录）。
+///
+/// 只 `read_dir` 当前层、**不 stat 每个子目录里的文件**，因此即使 160GB 盘
+/// 也是毫秒级。用于直读模式下左栏的文件夹树导航（点一层进一层）。
+pub fn list_direct_subdirs(dir: &Path) -> std::io::Result<Vec<(String, PathBuf, bool)>> {
+    let mut out = Vec::new();
+    let rd = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(_) => return Ok(out),
+    };
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if name.starts_with('.') {
+            continue;
+        }
+        // 不探测 has_children：每个子目录都 read_dir 一次，在慢盘上
+        // 11 个子目录就是 6 秒。展开箭头改由「点进去后有没有子目录」决定。
+        out.push((name, path, false));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +317,17 @@ mod integration_tests {
         let scan = scan_direct(&d, SortSpec::default(), 1, 2, || false);
         assert_eq!(scan.rows.len(), 2, "上限 2 时只返回 2 张");
         assert!(scan.truncated, "到达上限必须标记 truncated，UI 才会提示用户");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn subdirs_lists_one_level_with_names() {
+        let d = fixture_dir("subdirs");
+        // fixture 有 sub/ 一层子目录
+        let subs = list_direct_subdirs(&d).unwrap();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].0, "sub");
+        assert_eq!(subs[0].1, d.join("sub"));
         let _ = fs::remove_dir_all(&d);
     }
 

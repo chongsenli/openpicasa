@@ -95,7 +95,7 @@ pub struct OpenPicasaApp {
     theme: Theme,
 
     /// M6 直读：后台列目录的返回通道（避免 UI 线程 read_dir 卡死）。
-    direct_rx: Option<Receiver<(Vec<picasa_db::PhotoRow>, bool)>>,
+    direct_rx: Option<Receiver<(Vec<picasa_db::PhotoRow>, bool, Vec<(String, std::path::PathBuf, bool)>)>>,
     /// 当前正在后台列的根（防止过期结果覆盖新视图）。
     direct_pending_root: Option<String>,
     /// 旧扫描的取消标记：新扫描开始时置 true，让旧线程尽早停手。
@@ -2312,11 +2312,14 @@ impl OpenPicasaApp {
     fn pump_events(&mut self, ctx: &egui::Context) {
         // M6 直读：后台列目录完成 → 一次性换列表。用 root 标记过滤过期结果。
         if let Some(rx) = self.direct_rx.as_ref() {
-            if let Ok((rows, truncated)) = rx.try_recv() {
+            if let Ok((rows, truncated, subdirs)) = rx.try_recv() {
                 let pending = self.direct_pending_root.clone();
                 if self.lib.direct_root_path() == pending.as_deref() {
                     let n = rows.len();
                     self.lib.set_direct_photos(rows);
+                    // 用后台列出的子目录搭左栏导航树（含「.. 返回上级」）。
+                    self.lib.set_direct_subdir_rows(&pending.unwrap_or_default(), subdirs);
+                    self.sidebar_groups_dirty = true;
                     self.refresh_view_header();
                     ctx.request_repaint();
                     if truncated {
@@ -3364,6 +3367,17 @@ impl OpenPicasaApp {
     fn apply_sidebar_action(&mut self, action: SidebarAction, ctx: &egui::Context) {
         match action {
             SidebarAction::OpenFolder { path, id } => {
+                // M6：负 folder_id = FS 子目录磁贴（直读模式下由 rebuild_direct_folder_tree
+                // 合成），直接把它的路径当新根进入下一层，不走 DB、不用重新导入。
+                if id < -1_000_000_000 {
+                    self.enter_direct_for_root(std::path::Path::new(&path));
+                    let name = std::path::Path::new(&path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.clone());
+                    self.lib.toast = Some((format!("进入 {name}"), 2.5));
+                    return;
+                }
                 // M6 P0：若该路径属于某个「直接读文件」根，进入 FS 直读模式；
                 // 否则回到索引路径的文件夹视图。
                 let direct = self.find_direct_root_for(&path);
@@ -5353,6 +5367,7 @@ impl OpenPicasaApp {
             self.lib.toast = Some(("无法读取该文件夹".into(), 4.0));
             return;
         }
+        // 文件夹树在下面的后台线程里一起构建（慢盘 read_dir 不能占 UI 线程）。
         self.sidebar_groups_dirty = true;
         self.restore_scroll = Some(0.0);
         self.viewer = None;
@@ -5382,10 +5397,25 @@ impl OpenPicasaApp {
                 let scan = picasa_core::list_direct_photos_cancellable(&scan_root, sort, || {
                     cancel.load(Ordering::Relaxed)
                 });
+                // 子目录导航：从已扫到的照片 folder_path 推断（深度 1 扫描已遍历过
+                // 子目录里的照片），不再 read_dir 一次 —— 慢盘上省 4 秒。
+                let root_str = picasa_core::paths::canonical_string(&scan_root);
+                let mut names: std::collections::BTreeSet<String> = Default::default();
+                for r in &scan.rows {
+                    if let Some(rel) = r.folder_path.strip_prefix(&(root_str.clone() + "/")) {
+                        if let Some(top) = rel.split('/').next() {
+                            names.insert(top.to_string());
+                        }
+                    }
+                }
+                let subdirs: Vec<(String, std::path::PathBuf, bool)> = names
+                    .into_iter()
+                    .map(|n| (n.clone(), scan_root.join(&n), true))
+                    .collect();
                 tracing::info!(root = %scan_root.display(), photos = scan.rows.len(),
-                    truncated = scan.truncated,
+                    subdirs = subdirs.len(), truncated = scan.truncated,
                     ms = started.elapsed().as_millis() as u64, "直读扫描完成");
-                let _ = tx.send((scan.rows, scan.truncated));
+                let _ = tx.send((scan.rows, scan.truncated, subdirs));
             })
             .ok();
         tracing::info!(root = %canonical, "直读浏览已启动后台扫描");
