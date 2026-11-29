@@ -56,6 +56,24 @@ pub(crate) fn is_fs_dir_id(id: i64) -> bool {
     id <= FS_PARENT_ROW_ID
 }
 
+/// M6 直读：这个目录**需不需要**重新扫描。
+///
+/// 幂等护栏。没有它就会死循环：扫描完成 → 树重建 → egui 把上一次点击
+/// 消费到新行上（id 漂移）→ 又触发进入 → 再扫……实机表现为同一目录
+/// 每 200ms 重扫、照片区反复清空。
+///
+/// 规则：目标 == 已加载完成的根，且当前没有在途扫描 → 不用扫。
+pub(crate) fn direct_scan_needed(
+    loaded_root: Option<&str>,
+    pending_root: Option<&str>,
+    target: &str,
+) -> bool {
+    if pending_root.is_some() {
+        return true; // 有在途扫描：允许（新一轮会取消旧的）
+    }
+    loaded_root != Some(target)
+}
+
 /// M6 直读树：按路径递归查找节点（只读）。
 pub(crate) fn find_direct_node<'a>(
     node: &'a picasa_core::DirectTreeNode,
@@ -149,6 +167,9 @@ pub struct OpenPicasaApp {
     direct_cancel: Option<Arc<AtomicBool>>,
     /// M6 直读：左栏文件夹树（按需展开；根 = 最初导入的根）。
     direct_tree: Option<picasa_core::DirectTreeNode>,
+    /// 上一次**扫描完成并上屏**的直读根。用于幂等护栏：同一个根不再重扫
+    /// （否则树重建导致的点击漂移会把扫描变成死循环）。
+    direct_loaded_root: Option<String>,
     /// 展开箭头后台列子目录的返回：`(节点路径, 子目录列表)`。
     /// 与 `direct_rx`（照片扫描）分开，避免展开树时把照片列表换掉。
     direct_children_rx: Option<Receiver<(String, Vec<(String, std::path::PathBuf, bool)>)>>,
@@ -506,6 +527,7 @@ impl OpenPicasaApp {
             direct_pending_root: None,
             direct_cancel: None,
             direct_tree: None,
+            direct_loaded_root: None,
             direct_children_rx: None,
             filter_menu_open: false,
             filter_menu_frame: u64::MAX,
@@ -2372,6 +2394,7 @@ impl OpenPicasaApp {
                 if self.lib.direct_root_path() == pending.as_deref() {
                     let n = rows.len();
                     self.lib.set_direct_photos(rows);
+                    self.direct_loaded_root = pending.clone();
                     // M6 树：把这次扫描顺便列出的子目录填到**对应节点**上。
                     // 关键是别重建整棵树——否则用户已展开的其它分支会全部收起。
                     if let Some(root_path) = pending.clone() {
@@ -5520,6 +5543,20 @@ impl OpenPicasaApp {
 
     fn enter_direct_for_root(&mut self, root: &std::path::Path) {
         let canonical = picasa_core::paths::canonical_string(root);
+        // **幂等护栏**：已经在看这个目录（且已有照片）时不再重扫。
+        //
+        // 没有它就会死循环：扫描完成 → 树重建 → egui 把上一次点击消费到
+        // 新行上（id 漂移）→ 又触发 DirectOpen → 再扫……实机表现为「同一目录
+        // 每 200ms 重扫一次、照片区反复清空、索引进度框一直冒」。
+        if !direct_scan_needed(
+            self.direct_loaded_root.as_deref(),
+            self.direct_pending_root.as_deref(),
+            &canonical,
+        ) {
+            // 只把树里这个节点标成"当前"，不发新扫描。
+            tracing::debug!(root = %canonical, "直读根未变，跳过重复扫描");
+            return;
+        }
         if let Err(e) = self.lib.enter_direct_root(root) {
             tracing::warn!(error = %e, "进入直接读文件模式失败");
             self.lib.toast = Some(("无法读取该文件夹".into(), 4.0));
@@ -5965,7 +6002,24 @@ pub fn folder_ctx_items(is_root: bool) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod m6_direct_nav_tests {
-    use super::{FS_PARENT_ROW_ID, find_direct_node, find_direct_node_mut, is_fs_dir_id};
+    use super::{
+        FS_PARENT_ROW_ID, direct_scan_needed, find_direct_node, find_direct_node_mut,
+        is_fs_dir_id,
+    };
+
+    /// 幂等护栏：同一个根扫描完成后不再重扫（死循环的根治点）。
+    #[test]
+    fn same_direct_root_is_not_rescanned() {
+        let root = "/Volumes/Expansion/202606";
+        // 已加载同一个根、无在途扫描 → 不重扫（这是断掉死循环的关键）。
+        assert!(!direct_scan_needed(Some(root), None, root));
+        // 换了目录 → 必须扫。
+        assert!(direct_scan_needed(Some(root), None, "/Volumes/Expansion/202609"));
+        // 从没加载过 → 要扫。
+        assert!(direct_scan_needed(None, None, root));
+        // 有在途扫描 → 允许发起（新一轮会取消旧的）。
+        assert!(direct_scan_needed(Some(root), Some(root), root));
+    }
 
     /// 直读树：按路径递归查找要能找到任意深度的节点，找不到返回 None。
     #[test]

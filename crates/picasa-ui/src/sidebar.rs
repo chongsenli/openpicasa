@@ -944,12 +944,14 @@ const SOURCE_TAG_W: f32 = 34.0;
 
 /// M6：画行尾来源标签（「索引」= 读索引库 / 「文件」= 直接读文件）。
 ///
-/// 光有图标不够——用户要一眼看出「这个文件夹的照片是不是进过索引」，
-/// 所以用**文字**标签，颜色只做辅助（色弱也能读）。
+/// **黑白灰**（用户 2026-11-29 要求），不跟来源色走：两种标签靠文字区分，
+/// 颜色只表达「这是一个次要属性」。关键是不能在选中态消失——
+/// 亮色主题的选中行是**白底**（`sidebar_selected = #FFFFFF`），
+/// 早先这里用白字标签，选中时白底白字直接看不见。
 fn draw_source_tag(
     painter: &egui::Painter,
     row_rect: Rect,
-    color: Color32,
+    _source_color: Color32,
     text: &str,
     active: bool,
     theme: &Theme,
@@ -958,16 +960,23 @@ fn draw_source_tag(
         pos2(row_rect.right() - 14.0 - SOURCE_TAG_W / 2.0 + 8.0, row_rect.center().y),
         vec2(SOURCE_TAG_W, 15.0),
     );
-    let fg = if active {
-        // 选中行底色较深：标签用半透明白，避免彩色压不住。
-        Color32::from_white_alpha(210)
+    // 底色：浅灰（选中白底上仍可见）；字色：中灰，两态都不依赖背景明暗。
+    let bg = if theme.dark {
+        if active {
+            Color32::from_white_alpha(38)
+        } else {
+            Color32::from_white_alpha(22)
+        }
+    } else if active {
+        // 选中行是白底：用比侧栏灰底更深一档的灰，保证对比。
+        Color32::from_black_alpha(26)
     } else {
-        color
+        Color32::from_black_alpha(16)
     };
-    let bg = if active {
-        Color32::from_white_alpha(28)
+    let fg = if theme.dark {
+        Color32::from_white_alpha(if active { 230 } else { 200 })
     } else {
-        color.gamma_multiply(0.14)
+        Color32::from_black_alpha(if active { 190 } else { 165 })
     };
     painter.rect_filled(tag_rect, 3.0, bg);
     painter.text(
@@ -977,7 +986,6 @@ fn draw_source_tag(
         FontId::new(9.5, egui::FontFamily::Proportional),
         fg,
     );
-    let _ = theme;
 }
 
 /// M6 直读文件夹树：递归绘制。
@@ -997,7 +1005,14 @@ fn direct_tree_ui(
 
     // 当前行是否是照片区所在目录。
     let active = ctx.direct_current == Some(node.path.as_str());
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+    // 显式 id（按路径）：树重建、children 数量变化时 id 不漂移，
+    // 否则 egui 会把上一帧的点击「消费」到新行上，形成反复进入/重扫的死循环。
+    let (rect, _slot) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+    let resp = ui.interact(
+        rect,
+        ui.scope_id().with(("direct-row", &node.path)),
+        Sense::click(),
+    );
     let painter = ui.painter_at(rect);
     let pill = rect.shrink2(vec2(6.0, 1.0));
     if active {
@@ -1006,6 +1021,8 @@ fn direct_tree_ui(
         painter.rect_filled(pill, t.radius_btn, t.sidebar_hover);
     }
 
+    // 本帧是否点了展开箭头（点了就不再让行名触发「进入」）。
+    let mut chev_clicked = false;
     // 展开箭头：有子目录（或还没加载）才画。已加载但为空 = 叶子，不画。
     let has_children = node
         .children
@@ -1037,8 +1054,10 @@ fn direct_tree_ui(
             ui.scope_id().with(("direct-chev", &node.path)),
             Sense::click(),
         );
+        // 箭头与整行两个热区重叠：点箭头时**只**展开，不能连带触发进入。
         if chev_resp.clicked() {
             actions.push(SidebarAction::DirectExpand(node.path.clone()));
+            chev_clicked = true;
         }
     }
 
@@ -1066,7 +1085,7 @@ fn direct_tree_ui(
     // M6：直读树里的每个文件夹都是「读文件」，画统一的来源标签，
     // 与 DB 树（读索引）一眼可分。
     draw_source_tag(&painter, rect, t.warn, "文件", active, &t);
-    if resp.clicked() {
+    if resp.clicked() && !chev_clicked {
         actions.push(SidebarAction::DirectOpen(node.path.clone()));
     }
 
