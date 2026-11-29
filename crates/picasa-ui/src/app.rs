@@ -95,7 +95,7 @@ pub struct OpenPicasaApp {
     theme: Theme,
 
     /// M6 直读：后台列目录的返回通道（避免 UI 线程 read_dir 卡死）。
-    direct_rx: Option<Receiver<Vec<picasa_db::PhotoRow>>>,
+    direct_rx: Option<Receiver<(Vec<picasa_db::PhotoRow>, bool)>>,
     /// 当前正在后台列的根（防止过期结果覆盖新视图）。
     direct_pending_root: Option<String>,
     /// 旧扫描的取消标记：新扫描开始时置 true，让旧线程尽早停手。
@@ -2312,14 +2312,20 @@ impl OpenPicasaApp {
     fn pump_events(&mut self, ctx: &egui::Context) {
         // M6 直读：后台列目录完成 → 一次性换列表。用 root 标记过滤过期结果。
         if let Some(rx) = self.direct_rx.as_ref() {
-            if let Ok(rows) = rx.try_recv() {
+            if let Ok((rows, truncated)) = rx.try_recv() {
                 let pending = self.direct_pending_root.clone();
                 if self.lib.direct_root_path() == pending.as_deref() {
                     let n = rows.len();
                     self.lib.set_direct_photos(rows);
                     self.refresh_view_header();
                     ctx.request_repaint();
-                    tracing::info!(photos = n, "直读结果已上屏");
+                    if truncated {
+                        self.lib.toast = Some((
+                            format!("文件夹很大，只显示前 {n} 张（最多 5000 张，含一层子目录）"),
+                            5.0,
+                        ));
+                    }
+                    tracing::info!(photos = n, truncated, "直读结果已上屏");
                 } else {
                     tracing::debug!(?pending, "丢弃过期的直读结果");
                 }
@@ -5373,17 +5379,13 @@ impl OpenPicasaApp {
             .name("m6-direct-scan".into())
             .spawn(move || {
                 let started = std::time::Instant::now();
-                let result = picasa_core::list_direct_photos_cancellable(&scan_root, sort, || {
+                let scan = picasa_core::list_direct_photos_cancellable(&scan_root, sort, || {
                     cancel.load(Ordering::Relaxed)
                 });
-                match result {
-                    Ok(rows) => {
-                        tracing::info!(root = %scan_root.display(), photos = rows.len(),
-                            ms = started.elapsed().as_millis() as u64, "直读扫描完成");
-                        let _ = tx.send(rows);
-                    }
-                    Err(e) => tracing::warn!(root = %scan_root.display(), error = %e, "直读扫描失败"),
-                }
+                tracing::info!(root = %scan_root.display(), photos = scan.rows.len(),
+                    truncated = scan.truncated,
+                    ms = started.elapsed().as_millis() as u64, "直读扫描完成");
+                let _ = tx.send((scan.rows, scan.truncated));
             })
             .ok();
         tracing::info!(root = %canonical, "直读浏览已启动后台扫描");

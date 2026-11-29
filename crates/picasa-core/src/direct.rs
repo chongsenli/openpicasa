@@ -29,6 +29,13 @@ use crate::paths;
 
 /// 目录里认可的图片扩展名（与 `format.rs::extension_matches` 对齐）。
 /// 大小写不敏感；不在此列的扩展名不进直读列表（不做魔法嗅探，留给后台解码）。
+/// 直读最多列多少张（防止 160GB 盘无限递归拖慢界面）。
+/// 到达上限即停，并在返回的 `DirectScan` 里标记 `truncated`。
+pub const MAX_DIRECT_PHOTOS: usize = 5_000;
+/// 直读默认递归深度：0 = 只当前目录，1 = 当前 + 一层子目录。
+/// 顶层通常就是用户想看的那一组；更深的目录让用户在「导入」时选那个子目录。
+pub const DEFAULT_DIRECT_DEPTH: u32 = 1;
+
 const IMAGE_EXTS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "dib", "tif", "tiff", "webp", "heic",
     "heif", "hif", "avif", "svg", "svgz", "cr2", "cr3", "nef", "arw", "dng", "raf", "orf",
@@ -66,6 +73,13 @@ impl DirectSource {
     }
 }
 
+/// 直读扫描结果：`truncated = true` 表示到达 `MAX_DIRECT_PHOTOS` 上限。
+#[derive(Debug)]
+pub struct DirectScan {
+    pub rows: Vec<PhotoRow>,
+    pub truncated: bool,
+}
+
 /// 从文件系统列出一个目录（递归）里的所有图片，合成 `PhotoRow`。
 ///
 /// `id` 从 `-1` 递减：`-1, -2, …`，每次调用都重新编号。调用方保证直读源
@@ -74,18 +88,31 @@ impl DirectSource {
 /// **不做内容嗅探**，只读元数据（`fs::metadata` → mtime / size）；宽高留 `None`
 /// 由 `ThumbService` 解码时回填（与云端占位文件的处理一致）。
 pub fn list_direct_photos(root: &Path, sort: SortSpec) -> std::io::Result<Vec<PhotoRow>> {
-    list_direct_photos_cancellable(root, sort, || false)
+    Ok(list_direct_photos_cancellable(root, sort, || false).rows)
 }
 
 /// 可取消版：`cancel()` 返回 true 时尽早停止（每 256 个条目检查一次）。
+/// `max_depth` 限制递归层数（0=仅当前目录），`max_photos` 限制总数防盘无限大。
 /// 用于 UI 切根 / 重复点击时让旧扫描线程立刻让路，不堆 IO。
 pub fn list_direct_photos_cancellable(
     root: &Path,
     sort: SortSpec,
     cancel: impl Fn() -> bool,
-) -> std::io::Result<Vec<PhotoRow>> {
-    let mut files = Vec::new();
-    collect_images(root, root, &mut files, &cancel)?;
+) -> DirectScan {
+    scan_direct(root, sort, DEFAULT_DIRECT_DEPTH, MAX_DIRECT_PHOTOS, cancel)
+}
+
+/// 实际扫描实现（带深度/数量上限）。返回 `DirectScan` 而不是 Result：
+/// 文件系统读不动的子目录直接跳过，不让一个坏目录毁掉整批。
+pub fn scan_direct(
+    root: &Path,
+    sort: SortSpec,
+    max_depth: u32,
+    max_photos: usize,
+    cancel: impl Fn() -> bool,
+) -> DirectScan {
+    let mut files: Vec<(PathBuf, fs::Metadata)> = Vec::new();
+    collect_images(root, root, 0, max_depth, max_photos, &mut files, &cancel);
 
     // 排序：与索引路径同一口径（taken_at / name / mtime），直读没有 EXIF，
     // eff_taken_at 就用 mtime 秒，所以三种排序在直读里表现一致——这不 surprises
@@ -98,7 +125,7 @@ pub fn list_direct_photos_cancellable(
         files.reverse();
     }
 
-    let rows = files
+    let rows: Vec<PhotoRow> = files
         .into_iter()
         .enumerate()
         .map(|(i, (path, meta))| {
@@ -132,39 +159,48 @@ pub fn list_direct_photos_cancellable(
             }
         })
         .collect();
-    Ok(rows)
+    // 到达上限即标记截断：注意用调用方传入的 max_photos，不是全局常量
+    // （测试与将来「每次看更多」的分页都要用不同上限）。
+    let truncated = rows.len() >= max_photos.min(MAX_DIRECT_PHOTOS);
+    DirectScan { rows, truncated }
 }
 
 fn collect_images(
-    root: &Path,
+    _root: &Path,
     dir: &Path,
+    depth: u32,
+    max_depth: u32,
+    max_photos: usize,
     out: &mut Vec<(PathBuf, fs::Metadata)>,
     cancel: &impl Fn() -> bool,
-) -> std::io::Result<()> {
-    if cancel() {
-        return Ok(());
+) {
+    if cancel() || out.len() >= max_photos {
+        return;
     }
     let rd = match fs::read_dir(dir) {
         Ok(rd) => rd,
         // 子目录读不了（权限 / 离线卷）时跳过整个子树，不让一个坏目录毁掉整批。
-        Err(_) => return Ok(()),
+        Err(_) => return,
     };
     for (i, entry) in rd.flatten().enumerate() {
         if i % 256 == 0 && cancel() {
-            return Ok(());
+            return;
+        }
+        if out.len() >= max_photos {
+            return;
         }
         let path = entry.path();
         let Ok(ft) = entry.file_type() else { continue };
         if ft.is_dir() {
-            collect_images(root, &path, out, cancel)?;
+            if depth < max_depth {
+                collect_images(_root, &path, depth + 1, max_depth, max_photos, out, cancel);
+            }
         } else if ft.is_file() && is_image_file(&path)
             && let Ok(meta) = entry.metadata()
         {
             out.push((path, meta));
         }
     }
-    let _ = root; // 保留参数语义（将来「相对 root 的路径」要用）
-    Ok(())
 }
 
 #[cfg(test)]
@@ -173,8 +209,7 @@ mod tests {
 
     #[test]
     fn negative_ids_never_collide_with_db_ids() {
-        let rows = list_direct_photos(Path::new("/definitely/not/here"), SortSpec::default())
-            .unwrap_or_default();
+        let rows = list_direct_photos(Path::new("/definitely/not/here"), SortSpec::default()).unwrap();
         for r in &rows {
             assert!(r.id < 0, "直读行必须用负数 id：{}", r.id);
         }
@@ -233,6 +268,32 @@ mod integration_tests {
             assert!(r.width.is_none(), "宽高留给后台解码回填");
             assert!(r.abs_path().exists(), "合成路径必须能喂给 ThumbService");
         }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn depth_zero_only_lists_current_dir() {
+        let d = fixture_dir("depth-zero");
+        let scan = scan_direct(&d, SortSpec::default(), 0, 100, || false);
+        assert_eq!(scan.rows.len(), 2, "深度 0 只列当前层的 a.png/b.jpg，不进 sub/c.heic");
+        assert!(!scan.truncated);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn count_cap_marks_truncated() {
+        let d = fixture_dir("count-cap");
+        let scan = scan_direct(&d, SortSpec::default(), 1, 2, || false);
+        assert_eq!(scan.rows.len(), 2, "上限 2 时只返回 2 张");
+        assert!(scan.truncated, "到达上限必须标记 truncated，UI 才会提示用户");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cancel_stops_early() {
+        let d = fixture_dir("cancel");
+        let scan = scan_direct(&d, SortSpec::default(), 1, 100, || true);
+        assert!(scan.rows.is_empty(), "取消标记一开始就为 true 时不应扫出任何行");
         let _ = fs::remove_dir_all(&d);
     }
 
