@@ -68,10 +68,17 @@ pub(crate) fn direct_scan_needed(
     pending_root: Option<&str>,
     target: &str,
 ) -> bool {
-    if pending_root.is_some() {
-        return true; // 有在途扫描：允许（新一轮会取消旧的）
+    // 正在扫这个目标 → 绝对不要再来一次：每次「再发起」都会先取消旧的那次，
+    // 连续触发时就会永远停在起点（实机表现：photos=0 / ms=0，照片区一直空）。
+    if pending_root == Some(target) {
+        return false;
     }
-    loaded_root != Some(target)
+    // 已经扫完这个目标 → 不用重扫。
+    if loaded_root == Some(target) {
+        return false;
+    }
+    // 在扫别的目录、或什么都没扫 → 需要发起（会取消那个旧的，是对的）。
+    true
 }
 
 /// M6 直读树：按路径递归查找节点（只读）。
@@ -2391,7 +2398,11 @@ impl OpenPicasaApp {
             && let Ok((rows, truncated, subdirs)) = rx.try_recv()
         {
                 let pending = self.direct_pending_root.clone();
-                if self.lib.direct_root_path() == pending.as_deref() {
+                // lib 存的是原始路径字节、pending 是归一化结果，不能直接比字符串。
+                let same = pending
+                    .as_deref()
+                    .is_some_and(|p| self.lib.direct_root_matches(p));
+                if same {
                     let n = rows.len();
                     self.lib.set_direct_photos(rows);
                     self.direct_loaded_root = pending.clone();
@@ -2415,11 +2426,18 @@ impl OpenPicasaApp {
                         } else {
                             // 树不存在，或当前目录不在树里（例如从外部新导入的根）：
                             // 以它为新根重建一棵树。
-                            let name = std::path::Path::new(&root_path)
+                            // 根节点也要用**原始路径**（lib 里那份），子节点才是
+                            // read_dir 的真实路径；用归一化的 pending 下钻会读不到目录。
+                            let raw = self
+                                .lib
+                                .direct_root_path()
+                                .map(|p| p.to_string())
+                                .unwrap_or_else(|| root_path.clone());
+                            let name = std::path::Path::new(&raw)
                                 .file_name()
                                 .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_else(|| root_path.clone());
-                            let mut node = picasa_core::DirectTreeNode::new(root_path, name, 0);
+                                .unwrap_or_else(|| raw.clone());
+                            let mut node = picasa_core::DirectTreeNode::new(raw, name, 0);
                             node.set_children(subdirs);
                             node.expanded = true; // 根默认展开，第一层子目录一眼可见
                             self.direct_tree = Some(node);
@@ -5592,20 +5610,14 @@ impl OpenPicasaApp {
                 let scan = picasa_core::list_direct_photos_cancellable(&scan_root, sort, || {
                     cancel.load(Ordering::Relaxed)
                 });
-                // 子目录导航：从已扫到的照片 folder_path 推断（深度 1 扫描已遍历过
-                // 子目录里的照片），不再 read_dir 一次 —— 慢盘上省 4 秒。
-                let root_str = picasa_core::paths::canonical_string(&scan_root);
-                let mut names: std::collections::BTreeSet<String> = Default::default();
-                for r in &scan.rows {
-                    if let Some(rel) = r.folder_path.strip_prefix(&(root_str.clone() + "/"))
-                        && let Some(top) = rel.split('/').next()
-                    {
-                        names.insert(top.to_string());
-                    }
-                }
-                let subdirs: Vec<(String, std::path::PathBuf, bool)> = names
+                // 子目录导航：用扫描时 read_dir 拿到的**真实路径**。
+                // 不能拼 scan_root.join(name)：目录名里的 emoji / 组合字符经 NFC 后
+                // 与磁盘字节不同（实机 `🖼️ 图片`），拼出来的路径 read_dir 会失败，
+                // 点进去就是空目录。
+                let subdirs: Vec<(String, std::path::PathBuf, bool)> = scan
+                    .top_subdirs
                     .into_iter()
-                    .map(|n| (n.clone(), scan_root.join(&n), true))
+                    .map(|(n, p)| (n, p, true))
                     .collect();
                 tracing::info!(root = %scan_root.display(), photos = scan.rows.len(),
                     subdirs = subdirs.len(), truncated = scan.truncated,
@@ -6017,8 +6029,11 @@ mod m6_direct_nav_tests {
         assert!(direct_scan_needed(Some(root), None, "/Volumes/Expansion/202609"));
         // 从没加载过 → 要扫。
         assert!(direct_scan_needed(None, None, root));
-        // 有在途扫描 → 允许发起（新一轮会取消旧的）。
-        assert!(direct_scan_needed(Some(root), Some(root), root));
+        // **正在扫同一个目标 → 不要再发起**（否则会取消自己，永远扫不完）。
+        assert!(!direct_scan_needed(None, Some(root), root));
+        assert!(!direct_scan_needed(Some(root), Some(root), root));
+        // 正在扫别的目录 → 允许切过去（会取消那个旧的）。
+        assert!(direct_scan_needed(None, Some("/other"), root));
     }
 
     /// 直读树：按路径递归查找要能找到任意深度的节点，找不到返回 None。

@@ -263,7 +263,16 @@ pub fn show(
             // M5-IA-01 / M5-SB-01：固定顺序
             //   图库 → 标签 → 相册 → 文件夹 → 导入的索引（仅有来源时，紧挨文件夹后）→ 托盘
             // 托盘已先占底部；「设置」组及其「索引管理」子项**整组不存在**（不是隐藏）。
+            // M6：直读模式下「时间 / 标签 / 相册」三组**整组不画**。
+            //
+            // 它们的数字全来自索引库（`timeline_years` / 标签计数 / 相册成员），
+            // 而直读的照片根本没进索引 —— 画出来就是「写着 N 张、点进去一张没有」
+            // 的谎话（用户实机反馈的原话）。
+            let direct_mode = ctx.direct_tree.is_some();
             for group in SIDEBAR_GROUPS {
+                if direct_mode && matches!(group, "时间" | "标签" | "相册") {
+                    continue;
+                }
                 if group != SIDEBAR_GROUPS[0] {
                     // 原型：上一个组最后一行底 = 下一个组头行框顶；组头自身高 27.2，
                     // 组与组之间的可见空隙是 35.2 − 27.2 = 8。
@@ -778,6 +787,27 @@ fn album_covers(ui: &mut Ui, ctx: &mut SidebarCtx<'_>, actions: &mut Vec<Sidebar
 
 fn favorites(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut Vec<SidebarAction>) {
     let t = *ctx.theme;
+    // M6 直读：这一组**整组只显示当前目录**。
+    //
+    // 「所有照片 / 最近更改 / 星标」三个入口全是索引库视图（数字来自
+    // `folders` 表计数与 `starred_ids()`）。直读的照片没进索引，画出这些
+    // 数字就是「写着 N 张、点进去没有」——用户实机反馈「索引都删了为什么
+    // 还能读索引库」正是这条：`total_in_db` 是索引库缓存值。
+    if ctx.direct_tree.is_some() {
+        let n = lib.photos_total.max(lib.photos.len());
+        let row = fav_row(
+            ui,
+            &t,
+            "当前文件夹",
+            Some(n as u64),
+            Icon::PhotoStack,
+            true,
+            true,
+            ctx.has_focus,
+        );
+        row.on_hover_text("直接读文件模式的照片数（不进索引库）");
+        return;
+    }
     // 星标与「所有照片」共用一份 `starred_only`：开着时只高亮星标，
     // 否则两行同时亮，点「所有照片」看起来像没离开星标视图。
     let starred_on = lib.filter.as_ref().is_some_and(|f| f.starred_only);

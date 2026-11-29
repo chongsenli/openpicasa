@@ -104,11 +104,19 @@ impl DirectTreeNode {
     }
 
     /// 用一列子目录填充本节点（不改 expanded，由调用方决定展开与否）。
+    ///
+    /// **保留原始路径字节**，不做 NFC 归一化：节点路径会原样喂给 `read_dir`
+    /// 继续下钻，而归一化后的字节在 macOS 上可能与磁盘上的目录名不同
+    /// （emoji + 变体选择符、NFD 组合字符都会中招），导致子目录读不出来。
     pub fn set_children(&mut self, subs: Vec<(String, std::path::PathBuf, bool)>) {
         self.children = Some(
             subs.into_iter()
                 .map(|(name, path, _)| {
-                    DirectTreeNode::new(paths::canonical_string(&path), name, self.depth + 1)
+                    DirectTreeNode::new(
+                        path.to_string_lossy().to_string(),
+                        name,
+                        self.depth + 1,
+                    )
                 })
                 .collect(),
         );
@@ -120,6 +128,11 @@ impl DirectTreeNode {
 pub struct DirectScan {
     pub rows: Vec<PhotoRow>,
     pub truncated: bool,
+    /// 顶层一层子目录的**真实路径**（来自 read_dir 的 DirEntry，不是拼字符串）。
+    ///
+    /// 必须用真实路径：目录名里的 emoji / 组合字符经 NFC 归一化后可能与磁盘上的
+    /// 字节不同（实机 `🖼️ 图片` 就是），拼出来的路径 read_dir 会失败 → 点进去空。
+    pub top_subdirs: Vec<(String, std::path::PathBuf)>,
 }
 
 /// 从文件系统列出一个目录（递归）里的所有图片，合成 `PhotoRow`。
@@ -154,7 +167,10 @@ pub fn scan_direct(
     cancel: impl Fn() -> bool,
 ) -> DirectScan {
     let mut files: Vec<(PathBuf, fs::Metadata)> = Vec::new();
-    collect_images(root, root, 0, max_depth, max_photos, &mut files, &cancel);
+    let mut top_subdirs: Vec<(String, PathBuf)> = Vec::new();
+    collect_images(
+        root, root, 0, max_depth, max_photos, &mut files, &mut top_subdirs, &cancel,
+    );
 
     // 排序：与索引路径同一口径（taken_at / name / mtime），直读没有 EXIF，
     // eff_taken_at 就用 mtime 秒，所以三种排序在直读里表现一致——这不 surprises
@@ -204,9 +220,15 @@ pub fn scan_direct(
     // 到达上限即标记截断：注意用调用方传入的 max_photos，不是全局常量
     // （测试与将来「每次看更多」的分页都要用不同上限）。
     let truncated = rows.len() >= max_photos.min(MAX_DIRECT_PHOTOS);
-    DirectScan { rows, truncated }
+    top_subdirs.sort_by(|a, b| a.0.cmp(&b.0));
+    DirectScan {
+        rows,
+        truncated,
+        top_subdirs,
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_images(
     _root: &Path,
     dir: &Path,
@@ -214,6 +236,7 @@ fn collect_images(
     max_depth: u32,
     max_photos: usize,
     out: &mut Vec<(PathBuf, fs::Metadata)>,
+    top_subdirs: &mut Vec<(String, PathBuf)>,
     cancel: &impl Fn() -> bool,
 ) {
     if cancel() || out.len() >= max_photos {
@@ -234,8 +257,21 @@ fn collect_images(
         let path = entry.path();
         let Ok(ft) = entry.file_type() else { continue };
         if ft.is_dir() {
+            // 顶层子目录：记下**真实路径**（DirEntry 给的，不做任何归一化），
+            // 供左栏导航用 —— 拼字符串会因 NFC/emoji 变体而指向不存在的目录。
+            if depth == 0 {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if !name.starts_with('.') {
+                    top_subdirs.push((name, path.clone()));
+                }
+            }
             if depth < max_depth {
-                collect_images(_root, &path, depth + 1, max_depth, max_photos, out, cancel);
+                collect_images(
+                    _root, &path, depth + 1, max_depth, max_photos, out, top_subdirs, cancel,
+                );
             }
         } else if ft.is_file() && is_image_file(&path)
             && let Ok(meta) = entry.metadata()

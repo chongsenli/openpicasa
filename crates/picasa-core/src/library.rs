@@ -825,8 +825,11 @@ impl Library {
     /// 只切状态 + 重载照片，不写照片目录。直读是**持续模式**而非临时预览：
     /// UI 侧的「先索引 / 不走索引」二选一在这里落地。
     pub fn enter_direct_root(&mut self, root: &Path) -> Result<()> {
-        let canonical = paths::canonical_string(root);
-        self.direct_root = Some(canonical);
+        // **存原始路径字节**，不存 NFC 归一化结果：`reload_photos` 会原样拿它
+        // 去 `read_dir`，而归一化后的字节在 macOS 上可能对不上磁盘目录名
+        // （emoji+变体选择符、NFD 组合字符），导致点进去读不出照片。
+        // 需要比较时用 `direct_root_matches()` 两边归一化后再比。
+        self.direct_root = Some(root.to_string_lossy().to_string());
         self.selection.clear();
         self.anchor = None;
         self.current = None;
@@ -849,7 +852,16 @@ impl Library {
         self.reload_photos()
     }
 
-    /// 当前直读模式的根（规范路径）；`None` = 索引路径。
+    /// 某个路径是否就是当前直读根（两边都归一化后比较）。
+    ///
+    /// `direct_root` 存的是原始字节（供 read_dir 用），所以不能用 `==` 直接比字符串。
+    pub fn direct_root_matches(&self, path: &str) -> bool {
+        self.direct_root
+            .as_deref()
+            .is_some_and(|r| paths::canonical_string(Path::new(r)) == paths::canonical_string(Path::new(path)))
+    }
+
+    /// 当前直读模式的根（原始路径）；`None` = 索引路径。
     pub fn direct_root_path(&self) -> Option<&str> {
         self.direct_root.as_deref()
     }
