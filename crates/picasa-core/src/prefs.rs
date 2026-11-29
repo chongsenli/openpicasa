@@ -239,6 +239,23 @@ mod tests {
         assert_eq!(back.sidebar_width, 260.0);
     }
 
+    /// M6 P0-4：组折叠的哨兵键（`\u0000+组名`）必须跨重启保留。
+    /// 「时间」「标签」两个组都走这套机制，不需要新字段。
+    #[test]
+    fn section_collapse_sentinels_survive_a_restart() {
+        let (_d, p) = temp_paths();
+        let mut prefs = Preferences::default();
+        prefs.collapsed.push("\u{0}timeline".to_string());
+        prefs.collapsed.push("\u{0}tags".to_string());
+        prefs.save(&p).unwrap();
+
+        let back = Preferences::load(&p);
+        assert!(back.collapsed.iter().any(|x| x == "\u{0}timeline"));
+        assert!(back.collapsed.iter().any(|x| x == "\u{0}tags"));
+        // 哨兵键不是真实路径，也绝不能混进 roots（照片目录零写入的另一面）。
+        assert!(back.roots.is_empty());
+    }
+
     #[test]
     fn missing_file_yields_defaults() {
         let (_d, p) = temp_paths();

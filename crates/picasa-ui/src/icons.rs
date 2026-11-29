@@ -101,6 +101,11 @@ pub enum Icon {
     Image,
     /// 相机（机身 / 镜头）
     Camera,
+    // ---- M6 P0：左栏文件夹来源 ----
+    /// 读索引（数据库圆柱体）
+    SourceIndexed,
+    /// 直接读文件（硬盘轮廓）
+    SourceDirect,
 }
 
 /// 图标路径表：全部来自 Lucide（ISC 许可），见 [`crate::icons_lucide`]。
@@ -152,6 +157,8 @@ pub fn paths(icon: Icon) -> &'static [crate::icons_lucide::SubPath] {
         Icon::File => crate::icons_lucide::FILE,
         Icon::Image => crate::icons_lucide::IMAGE,
         Icon::Camera => crate::icons_lucide::CAMERA,
+        Icon::SourceIndexed => crate::icons_lucide::SOURCE_INDEXED,
+        Icon::SourceDirect => crate::icons_lucide::SOURCE_DIRECT,
     }
 }
 
@@ -244,7 +251,7 @@ mod tests {
     use super::*;
 
     /// 全部 41 个变体：新增图标时必须同步这里，否则下面的覆盖率测试会漏。
-    const ALL: [Icon; 41] = [
+    const ALL: [Icon; 43] = [
         Icon::Back,
         Icon::AddFolder,
         Icon::Reveal,
@@ -286,6 +293,8 @@ mod tests {
         Icon::File,
         Icon::Image,
         Icon::Camera,
+        Icon::SourceIndexed,
+        Icon::SourceDirect,
     ];
 
     /// 每个变体都得有路径数据，且点列至少两个点（一个点的「路径」画不出来）。

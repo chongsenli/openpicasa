@@ -13,6 +13,7 @@
 //!    **只能由用户的显式动作触发**，且目标是系统回收站而不是原地 unlink。
 
 pub mod datasource;
+pub mod direct;
 pub mod dims;
 pub mod filters;
 pub mod index;
@@ -41,6 +42,7 @@ pub use datasource::{
     Cursor, DataSource, GroupBound, IN_LIST_MAX, RANGE_MAX, ROW_WINDOW_SCREENS, Scope,
 };
 pub use dims::{DimsProgress, DimsService};
+pub use direct::{DirectSource, list_direct_photos};
 pub use texbudget::{
     MEM_HARD_LIMIT_MB, MEM_SOFT_LIMIT_MB, MemGuard, MemPressure, TextureBudget,
     texture_cache_budget_mb,

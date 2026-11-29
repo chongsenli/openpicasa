@@ -126,6 +126,10 @@ pub struct Library {
     pub prefs: Preferences,
 
     pub view: View,
+    /// M6 P0：当前是否处于「直接读文件」模式（`Some(root)` = 该根不建索引、浏览走 FS）。
+    /// 与 `view` 正交：直读的根在左栏仍显示为文件夹节点，点它时 UI 把这里设为
+    /// `Some(规范路径)`，`reload_photos` 改从文件系统合成 `PhotoRow`。
+    pub direct_root: Option<String>,
     pub photos: Vec<PhotoRow>,
     pub selection: HashSet<i64>,
     /// 选择锚点（Shift 连选用）
@@ -253,6 +257,7 @@ impl Library {
                 .as_deref()
                 .map(View::from_pref_string)
                 .unwrap_or(View::All),
+            direct_root: None,
             prefs,
             photos: Vec::new(),
             selection: HashSet::new(),
@@ -596,6 +601,20 @@ impl Library {
     /// 只是分页补齐前不是完整的——所以新增了 `photos_total` 与 `photos_complete`。
     /// 任何想显示「共 N 张」的地方都要用 `photos_total`，不能用 `photos.len()`。
     pub fn reload_photos(&mut self) -> Result<()> {
+        // M6 P0：直接读文件模式——完全绕开索引库，从文件系统合成 PhotoRow。
+        // 依赖索引的能力（搜索 / EXIF / 标记 / 相册）在这条路径上自然不可用。
+        if let Some(root) = self.direct_root.clone() {
+            let rows = crate::direct::list_direct_photos(Path::new(&root), self.sort)
+                .unwrap_or_default();
+            let total = rows.len();
+            self.photos = rows;
+            self.photos_total = total;
+            self.photos_complete = true;
+            self.photos_rev = self.photos_rev.wrapping_add(1);
+            self.selection.clear();
+            self.current = None;
+            return Ok(());
+        }
         // 搜索范围切换（用户功能 #10）：「当前文件夹」用视图 scope，「全部图库」传 None。
         // 无搜索词时范围无意义，筛选仍按 scope 走（筛选的是「视图内」的照片）。
         let searching = !self.search.trim().is_empty();
@@ -806,6 +825,30 @@ impl Library {
     /// 视图内还需要补齐多少张（界面显示「正在载入 N 张」用）。
     pub fn photos_remaining(&self) -> usize {
         self.photos_total.saturating_sub(self.photos.len())
+    }
+
+    /// M6 P0：进入「直接读文件」模式（该根不建索引、浏览走文件系统）。
+    ///
+    /// 只切状态 + 重载照片，不写照片目录。直读是**持续模式**而非临时预览：
+    /// UI 侧的「先索引 / 不走索引」二选一在这里落地。
+    pub fn enter_direct_root(&mut self, root: &Path) -> Result<()> {
+        let canonical = paths::canonical_string(root);
+        self.direct_root = Some(canonical);
+        self.selection.clear();
+        self.anchor = None;
+        self.current = None;
+        self.reload_photos()
+    }
+
+    /// 退出直读模式，回到索引图库（`view` 不变）。
+    pub fn exit_direct_root(&mut self) -> Result<()> {
+        self.direct_root = None;
+        self.reload_photos()
+    }
+
+    /// 当前直读模式的根（规范路径）；`None` = 索引路径。
+    pub fn direct_root_path(&self) -> Option<&str> {
+        self.direct_root.as_deref()
     }
 
     pub fn set_view(&mut self, view: View) -> Result<()> {

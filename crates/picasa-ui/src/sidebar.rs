@@ -105,6 +105,8 @@ pub enum SidebarAction {
     /// 时间轴：按某一年筛选（拍摄日期）。
     TimelineYear(i32),
     ToggleFolder(String),
+    /// M6：点文件夹行。app 侧据此判断该根是否处于「直接读文件」模式。
+    OpenFolder { path: String, id: i64 },
     ToggleSection(String),
     TrayToggle,
     TrayClear,
@@ -139,6 +141,8 @@ pub struct SidebarCtx<'a> {
     pub tray_rows: &'a [PhotoRow],
     pub tray_expanded: bool,
     pub favorites_collapsed: bool,
+    /// M6 P0-4：年份列表独立组的折叠状态
+    pub timeline_collapsed: bool,
     pub folders_collapsed: bool,
     /// M4：标签 / 相册分组的折叠状态
     pub tags_collapsed: bool,
@@ -173,6 +177,8 @@ pub struct SidebarCtx<'a> {
     pub import_groups: &'a [ImportGroup],
     /// IDX-21：「导入的索引」分组折叠状态。
     pub imported_collapsed: bool,
+    /// M6 P0：处于「直接读文件」模式的根（规范路径），用于文件夹行来源图标。
+    pub direct_roots: Vec<String>,
     pub has_focus: bool,
     /// 索引进度快照：左栏的**状态点**与计数必须与面板/弹框同源（`04` §3.2）
     pub snapshot: &'a IndexSnapshot,
@@ -183,7 +189,8 @@ pub struct SidebarCtx<'a> {
 /// 这是左栏结构的**单一事实源**：`show()` 按它逐组绘制，单测按它断言顺序。
 /// 「设置」组与「索引管理」子项不在此列——M5 已整组删除；设置页与索引管理
 /// 窗口本身仍在（入口改到更多菜单 / 设置壳，见 `app.rs`）。
-pub const SIDEBAR_GROUPS: [&str; 4] = ["图库", "标签", "相册", "文件夹"];
+/// M6 P0-4：年份列表从「图库」里独立成「时间」组，位置紧跟图库。
+pub const SIDEBAR_GROUPS: [&str; 5] = ["图库", "时间", "标签", "相册", "文件夹"];
 
 /// 左栏「还没有加入任何文件夹」的指引（`M5-SH-04`）。
 ///
@@ -224,6 +231,21 @@ pub fn show(
             ui.painter()
                 .rect_filled(ui.max_rect(), 0.0, theme.sidebar_bg);
 
+            // M6：左栏分组列表可整体上下滚动。滚动条宽沿用 Metrics::SCROLLBAR=8，
+            // 内容溢出即常显（VisibleWhenNeeded，不靠悬停），托盘在 Panel::bottom
+            // 先占位、不随滚。
+            let mut scroll_style = ui.style().as_ref().clone();
+            // M6：`SCROLLBAR=8.0` 常驻滚动条；用 non-floating 让内容给它让位，
+            // 不压到分组行的文字与计数。
+            scroll_style.spacing.scroll.bar_width = Metrics::SCROLLBAR;
+            scroll_style.spacing.scroll.floating = false;
+            let mut scroll_ui = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
+            scroll_ui.set_style(std::sync::Arc::new(scroll_style));
+            egui::ScrollArea::vertical()
+                .id_salt("sidebar-groups")
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                .show(&mut scroll_ui, |ui| {
             // 原型侧栏：`div.side-scroll` 从 body 顶（84）再下移 6 起画；行与行、组与组
             // 之间**没有** egui 的默认 item 间距（`a.row` 高 30 紧贴，组间只隔 8）。
             // 不归零的话每一行会多吃 5px，六行之后整栏就“散架”了。
@@ -244,6 +266,13 @@ pub fn show(
                         section_title(ui, ctx.theme, "图库", ctx.favorites_collapsed, &mut actions);
                         if !ctx.favorites_collapsed {
                             favorites(ui, lib, &*ctx, &mut actions);
+                        }
+                    }
+                    "时间" => {
+                        // M6 P0-4：年份列表独立成组，可单独折叠，不随「图库」整体收起。
+                        section_title(ui, ctx.theme, "时间", ctx.timeline_collapsed, &mut actions);
+                        if !ctx.timeline_collapsed {
+                            timeline_years(ui, lib, &*ctx, &mut actions);
                         }
                     }
                     "标签" => m4_group(
@@ -288,6 +317,7 @@ pub fn show(
                     imported_index(ui, lib, &*ctx, &mut actions);
                 }
             }
+            }); // ScrollArea::show
         });
 
     actions
@@ -792,34 +822,36 @@ fn favorites(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut Vec
         "只看收藏（星标）的照片"
     });
 
-    // ---- 时间轴（M4 #7：按拍摄年份分组浏览）----
-    if !ctx.favorites_collapsed {
-        ui.add_space(4.0);
-        // ⚠️ 同 `starred_ids` 的教训：用 `ctx.db`（调用方持锁传入），不能调
-        // `lib.timeline_years()`——它内部会 `self.db()` 重入拿锁 = 死锁。
-        if let Ok(years) = ctx.db.timeline_years() {
-            for (year, n) in years.iter().take(12) {
-                let active = lib
-                    .filter
-                    .as_ref()
-                    .is_some_and(|f| f.taken_range == Some(year_range(*year)));
-                let label = format!("{year}");
-                let row = fav_row(
-                    ui,
-                    &t,
-                    &label,
-                    Some(*n as u64),
-                    Icon::Album,
-                    active,
-                    true,
-                    ctx.has_focus,
-                );
-                if row.clicked() {
-                    if active {
-                        actions.push(SidebarAction::TimelineYear(0)); // 0 = 清除
-                    } else {
-                        actions.push(SidebarAction::TimelineYear(*year));
-                    }
+}
+
+/// M6 P0-4：年份列表（独立「时间」组）。
+///
+/// ⚠️ 同 `starred_ids` 的教训：用 `ctx.db`（调用方持锁传入），不能调
+/// `lib.timeline_years()`——它内部会 `self.db()` 重入拿锁 = 死锁。
+fn timeline_years(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut Vec<SidebarAction>) {
+    let t = *ctx.theme;
+    if let Ok(years) = ctx.db.timeline_years() {
+        for (year, n) in years.iter().take(12) {
+            let active = lib
+                .filter
+                .as_ref()
+                .is_some_and(|f| f.taken_range == Some(year_range(*year)));
+            let label = format!("{year}");
+            let row = fav_row(
+                ui,
+                &t,
+                &label,
+                Some(*n as u64),
+                Icon::Album,
+                active,
+                true,
+                ctx.has_focus,
+            );
+            if row.clicked() {
+                if active {
+                    actions.push(SidebarAction::TimelineYear(0)); // 0 = 清除
+                } else {
+                    actions.push(SidebarAction::TimelineYear(*year));
                 }
             }
         }
@@ -1234,6 +1266,25 @@ fn render_tree_rows(
                 let icon_rect =
                     Rect::from_center_size(pos2(icon_x, rect.center().y), vec2(16.0, 14.0));
                 draw_folder_icon_line(&painter, icon_rect, icon_color);
+                // M6 P0：来源图标——该文件夹落在「直接读文件」根下画硬盘轮廓，
+                // 落在「读索引」根下画数据库圆柱。两种轮廓不同，不只靠颜色区分。
+                if !imported {
+                    let src = ctx
+                        .direct_roots
+                        .iter()
+                        .find(|r| row.path == ***r || row.path.starts_with(&(r.to_string() + "/")));
+                    let (ico, color, tip) = if src.is_some() {
+                        (Icon::SourceDirect, t.warn, "直接读文件：不建索引")
+                    } else {
+                        (Icon::SourceIndexed, t.selected, "读索引：先建库，浏览走索引")
+                    };
+                    let badge = Rect::from_center_size(
+                        pos2(icon_rect.right() + 1.0, rect.center().y),
+                        vec2(12.0, 12.0),
+                    );
+                    icons::draw(&painter, ico, badge, color, 1.1);
+                    resp.clone().on_hover_text(tip);
+                }
                 if imported {
                     let badge = Rect::from_center_size(
                         pos2(icon_rect.right() - 1.0, icon_rect.bottom() - 1.0),
@@ -1314,7 +1365,10 @@ fn render_tree_rows(
                 if resp.clicked()
                     && let Some(id) = row.folder_id
                 {
-                    actions.push(SidebarAction::ShowView(View::Folder(id)));
+                    actions.push(SidebarAction::OpenFolder {
+                        path: row.path.clone(),
+                        id,
+                    });
                 }
                 if resp.secondary_clicked() {
                     actions.push(SidebarAction::FolderContext(
@@ -1583,11 +1637,36 @@ mod prototype_spec_tests {
 mod m5_sidebar_order_tests {
     use super::*;
 
-    /// `M5-IA-01` / `M5-SB-01`：固定顺序是
-    /// 图库 → 标签 → 相册 → 文件夹；「导入的索引」只在有来源时紧挨文件夹之后。
+    /// `M5-IA-01` / `M5-SB-01` + `M6 P0-4`：固定顺序是
+    /// 图库 → 时间 → 标签 → 相册 → 文件夹；「导入的索引」只在有来源时紧挨文件夹之后。
+    /// M6：左栏分组列表必须整体可滚动（`ScrollArea` + `VisibleWhenNeeded`），
+    /// 滚动条宽取 `Metrics::SCROLLBAR`。源码锁防止后续改动把整体滚动删掉。
+    #[test]
+    fn m6_sidebar_groups_scroll_as_one_with_visible_bar() {
+        let src = include_str!("sidebar.rs");
+        let show_end = src.find("fn section_title(").unwrap_or(src.len());
+        let show_fn = &src[..show_end];
+        assert!(
+            show_fn.contains("ScrollArea::vertical()"),
+            "左栏分组列表必须包在整体 ScrollArea 里"
+        );
+        assert!(
+            show_fn.contains("ScrollBarVisibility::VisibleWhenNeeded"),
+            "内容溢出即常显滚动条，不靠悬停"
+        );
+        assert!(
+            show_fn.contains("scroll.bar_width = Metrics::SCROLLBAR"),
+            "滚动条宽必须取 SCROLLBAR=8 锁死常量"
+        );
+        assert!(
+            show_fn.contains("Panel::bottom"),
+            "托盘在 Panel::bottom 先占位，不随上栏滚动"
+        );
+    }
+
     #[test]
     fn m5_sidebar_group_order_is_fixed() {
-        assert_eq!(SIDEBAR_GROUPS, ["图库", "标签", "相册", "文件夹"]);
+        assert_eq!(SIDEBAR_GROUPS, ["图库", "时间", "标签", "相册", "文件夹"]);
         // 设置组与「索引管理」子项整组不存在（不是隐藏）。
         assert!(!SIDEBAR_GROUPS.contains(&"设置"));
         assert!(!SIDEBAR_GROUPS.iter().any(|g| g.contains("索引管理")));

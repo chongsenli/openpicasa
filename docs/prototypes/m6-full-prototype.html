@@ -1,0 +1,1363 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OpenPicasa M6 · 全功能界面原型</title>
+<style>
+/* ============================================================================
+   M6 原型。几何与取色一律取自现行实现（crates/picasa-ui/src/theme.rs /
+   viewer.rs / topbar.rs），不再沿用 M4.2 原型的旧值（顶栏 96、侧栏 220…）。
+   凡本文档没有对应 token 的新控件，都在 legend 里标 OPT(M6-xx)，不发明新色。
+   ========================================================================== */
+:root{
+  /* ---- Theme 亮色（theme.rs 实测值） ---- */
+  --page-bg:#C8C8CC;
+  --chrome-bg:#F0F0F0;
+  --well-bg:#FFFFFF;
+  --grid-bg:#FFFFFF;
+  --menu-bg:#FFFFFF;
+  --sidebar-bg:#F4F4F5;
+  --header-bg:#D8D8D8;
+  --separator:#E4E4E7;
+  --hairline:rgba(0,0,0,.08);
+  --cell-border:#E4E4E7;
+  --selected:#0485F7;
+  --accent-soft:#E6F1FE;
+  --star:#F5B942;
+  --sidebar-selected:#E4E4E7;
+  --sidebar-hover:#E9E9EB;
+  --cell-hover:#F0F0F2;
+  --track-bg:rgba(0,0,0,.10);
+  --chip-bg:rgba(0,0,0,.05);
+  --text-primary:#18181B;
+  --text-secondary:#71717A;
+  --text-disabled:#A1A1AA;
+  --status-text:#71717A;
+  --tree-text:#3F3F46;
+  --sidebar-section-text:#8A8A94;
+  --progress:#0485F7;
+  --warn:#C8861E;
+  --danger:#E11D48;
+  --ok:#16A34A;
+  --overlay-bg:rgba(0,0,0,.28);
+  --placeholder-bg:#F1F1F3;
+  --toolbar-bg:#FFFFFF;
+  --toolbar-border:rgba(0,0,0,.08);
+  --seg-bg:#EFEFF1;
+  --seg-active:#FFFFFF;
+  --seg-active-orange:#FBE2D5;
+  --toolbar-icon:#3F3F46;
+
+  /* ---- 查看器（暗场，不使用主题亮色） ---- */
+  --viewer-bg:#1A1A1A;
+  --viewer-chrome:#2B2B2B;
+  --viewer-text:#E8E8E8;
+
+  /* ---- 阴影（theme.rs control_shadow / thumb_shadow） ---- */
+  --ctl-shadow:0 2px 6px rgba(0,0,0,.10),0 1px 2px rgba(0,0,0,.06),0 0 0 1px rgba(0,0,0,.05);
+  --thumb-shadow:0 1px 4px rgba(0,0,0,.10);
+
+  /* ---- 原型外壳（非产品界面） ---- */
+  --shell-bg:#F4F5F7; --shell-ink:#1F2329; --shell-ink2:#5A616B; --shell-line:#E3E6EA; --shell-accent:#2F6FED;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font:12.5px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;color:var(--shell-ink);background:#E9EBEE;-webkit-font-smoothing:antialiased}
+
+/* ░░░░░░░░ 原型外壳 ░░░░░░░░ */
+.app{display:flex;height:100vh;overflow:hidden}
+.nav{width:236px;flex:none;background:#1C2129;color:#C6CDD7;padding:14px 10px;overflow:auto}
+.nav h1{font-size:13px;margin:2px 8px 3px;color:#fff;letter-spacing:.2px}
+.nav .sub{font-size:10.5px;color:#7D8796;margin:0 8px 12px;line-height:1.55}
+.nav .grp{font-size:9.5px;color:#5F6A7A;letter-spacing:1.2px;margin:13px 8px 5px;font-weight:600}
+.nav button{display:block;width:100%;text-align:left;border:0;border-radius:8px;background:transparent;color:#C6CDD7;padding:7px 9px;margin:1px 0;cursor:pointer;font-size:12px;transition:.14s;font-family:inherit}
+.nav button:hover{background:#282F3A;color:#fff}
+.nav button.active{background:var(--shell-accent);color:#fff;box-shadow:0 2px 8px rgba(47,111,237,.35)}
+.nav button .sid{opacity:.55;font-size:9.5px;margin-right:6px;font-variant-numeric:tabular-nums}
+.nav .note{margin-top:16px;padding:9px 10px;background:#252B35;border-radius:8px;font-size:10px;color:#8F99A8;line-height:1.65}
+.nav .note b{color:#E2C489}
+
+.stage{flex:1;display:flex;flex-direction:column;min-width:0}
+.stage-bar{height:46px;flex:none;background:#fff;border-bottom:1px solid var(--shell-line);display:flex;align-items:center;gap:12px;padding:0 18px}
+.stage-bar .t{font-weight:600;font-size:13px;white-space:nowrap}
+.stage-bar .d{font-size:11px;color:var(--shell-ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stage-bar .tag{margin-left:auto;font:10px ui-monospace,Menlo,monospace;color:var(--shell-ink2);background:var(--shell-bg);border:1px solid var(--shell-line);padding:3px 9px;border-radius:20px;white-space:nowrap}
+.canvas{flex:1;overflow:auto;padding:20px;display:flex;align-items:flex-start;justify-content:center;zoom:var(--fit,1)}
+.screen{display:none;width:100%;max-width:1320px}
+.screen.active{display:block;animation:fade .16s ease}
+@keyframes fade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+
+.legend{white-space:normal;overflow-wrap:anywhere;font-size:11px;color:var(--shell-ink2);background:#fff;border:1px solid var(--shell-line);border-left:3px solid var(--shell-accent);border-radius:8px;padding:9px 12px;margin-bottom:14px;line-height:1.75}
+.legend b{color:var(--shell-ink)}
+.legend .row{display:flex;gap:8px;align-items:flex-start;margin:3px 0;height:auto;min-height:0;white-space:normal;padding:0}
+.legend .row>div{flex:1;min-width:0;line-height:1.65}
+.legend .k{flex:none;font:9.5px ui-monospace,Menlo,monospace;background:#EEF2F8;color:#3D6AB5;border-radius:4px;padding:1px 5px;margin-top:2px}
+.legend .old{color:#9AA4B2;text-decoration:line-through}
+.opt{display:inline-flex;align-items:center;gap:3px;font-size:9.5px;font-weight:600;color:#8A5A00;background:#FFF4DD;border:1px solid #F0D9A8;border-radius:20px;padding:0 6px;line-height:15px;vertical-align:middle}
+.kbd{font:10.5px ui-monospace,Menlo,monospace;background:#F2F3F5;border:1px solid #DCDEE2;border-bottom-width:2px;border-radius:4px;padding:0 4px;color:#4A5260}
+.cap{font-size:10.5px;color:#8B94A3;margin:6px 2px 0}
+.badge-new{display:inline-block;font-size:9.5px;font-weight:700;color:#fff;background:#7C3AED;border-radius:4px;padding:0 5px;line-height:15px;vertical-align:middle;letter-spacing:.3px}
+
+/* ░░░░░░░░ 产品窗口 1280×820 ░░░░░░░░ */
+.win{width:1280px;height:820px;background:#fff;border-radius:10px;overflow:hidden;display:flex;flex-direction:column;position:relative;box-shadow:0 12px 40px rgba(20,30,48,.18),0 1px 3px rgba(20,30,48,.12);margin:0 auto;color:var(--text-primary)}
+.win.fluid{width:100%}
+
+/* ============ 顶栏 TOPBAR_H = 84（单行，M5 起没有第二行） ============ */
+.topbar{height:84px;flex:none;background:var(--toolbar-bg);border-bottom:1px solid var(--toolbar-border);display:flex;align-items:center;position:relative;padding:0 12px 0 0;gap:0}
+.traffic{width:78px;display:flex;align-items:center;gap:8px;padding-left:14px;flex:none}
+.traffic i{width:12px;height:12px;border-radius:50%;display:block}
+.traffic .r{background:#FF5F57}.traffic .y{background:#FEBC2E}.traffic .g{background:#28C840}
+.tbtn{width:30px;height:30px;flex:none;border-radius:7px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--toolbar-icon);margin-right:6px}
+.tbtn:hover{background:var(--sidebar-hover)}
+.tbtn svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.tbtn.on{color:var(--selected)}
+.tbtn.dis{color:var(--text-disabled);cursor:default}
+.tbtn.dis:hover{background:none}
+/* 排布胶囊 */
+.seg{height:36px;flex:none;background:var(--seg-bg);border-radius:10px;display:flex;align-items:center;padding:2px;margin:0 4px}
+.seg .s{width:34px;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.seg .s svg{width:16px;height:16px;stroke:var(--text-secondary);fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.seg .s.on{background:var(--seg-active);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.seg .s.on svg{stroke:var(--toolbar-icon)}
+/* 面包屑 + 语境 */
+.crumb{display:flex;align-items:center;gap:2px;font-size:12px;color:var(--text-secondary);min-width:0;flex:1;overflow:hidden;margin-left:6px}
+.crumb .seg2{padding:2px 6px;border-radius:5px;white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.crumb .seg2:hover{background:var(--sidebar-hover)}
+.crumb .seg2.cur{color:var(--text-primary);font-weight:600}
+.crumb .sp{color:#D4D4D8;font-size:10px;margin:0 1px}
+.crumb .meta{color:var(--text-disabled);font-size:11.5px;white-space:nowrap;margin-left:4px}
+/* 右簇 */
+.rcluster{margin-left:auto;display:flex;align-items:center;gap:2px;flex:none}
+.searchbox{width:190px;height:30px;border-radius:8px;background:var(--chip-bg);display:flex;align-items:center;gap:6px;padding:0 9px;color:var(--text-disabled);font-size:11.5px;margin-right:4px}
+.searchbox svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7}
+
+/* ============ 主体 ============ */
+.body{flex:1;display:flex;min-height:0;position:relative}
+/* 左栏 SIDEBAR_REF_W = 228 */
+.side{width:228px;flex:none;background:var(--sidebar-bg);display:flex;flex-direction:column;overflow:hidden;border-right:1px solid var(--hairline)}
+.side-scroll{flex:1;overflow-y:auto;overflow-x:hidden;padding:7px 12px 8px 0;scrollbar-width:none}
+.side-scroll::-webkit-scrollbar{display:none}
+/* 左栏滚动条（可见轨道 · SCROLLBAR=8.0）：内容溢出才出现，常驻不靠悬停 */
+.side-wrap{position:relative;flex:1;min-height:0;display:flex}
+.side-scrollbar{position:absolute;right:2px;top:6px;bottom:8px;width:8px;display:none;pointer-events:none;z-index:4}
+.side-scrollbar.on{display:block}
+.side-scrollbar .track{position:absolute;inset:0;background:rgba(0,0,0,.045);border-radius:4px}
+.side-scrollbar .thumb{position:absolute;left:0;right:0;top:0;height:40%;background:rgba(0,0,0,.26);border-radius:4px;min-height:24px;transition:background .12s}
+.side-scrollbar:hover .thumb{background:rgba(0,0,0,.40)}
+/* 分组头 SIDEBAR_SECTION_H = 27：整行可点折叠，chevron 在左，行为像 Finder 侧栏 */
+.sec{height:27px;display:flex;align-items:center;gap:5px;padding:0 14px;font-size:10px;font-weight:600;letter-spacing:.7px;color:var(--sidebar-section-text);text-transform:uppercase;margin-top:8px;cursor:pointer;user-select:none;position:relative}
+.sec:hover{color:var(--text-secondary)}
+.sec .tri{width:12px;height:12px;flex:none;display:flex;align-items:center;justify-content:center;margin-left:-2px}
+.sec .tri svg{width:9px;height:9px;stroke:currentColor;fill:none;stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round;transition:transform .12s}
+.sec.closed .tri svg{transform:rotate(-90deg)}
+.sec .sp{flex:1}
+.sec .mini{width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sidebar-section-text);cursor:pointer;line-height:1}
+.sec .mini:hover{background:var(--sidebar-hover);color:var(--text-primary)}
+.sec .mini svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.8}
+/* 行 SIDEBAR_ROW_H = 30 */
+.row{height:30px;display:flex;align-items:center;padding:0 12px 0 14px;font-size:13px;color:var(--tree-text);cursor:pointer;position:relative;white-space:nowrap;gap:0}
+.row:hover{background:var(--sidebar-hover)}
+.row.on{background:var(--sidebar-selected)}
+.row.focus{background:var(--selected);color:#fff}
+.row.focus .cnt{color:rgba(255,255,255,.8)}
+.row .ico{width:15px;flex:none;display:flex;align-items:center;justify-content:center;margin-right:7px;color:#8A8A94}
+.row .ico svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.row.focus .ico{color:inherit}
+.row .name{flex:1;overflow:hidden;text-overflow:ellipsis}
+.row .cnt{font-size:11.5px;color:#8F9195;margin-left:8px;font-variant-numeric:tabular-nums}
+.row .cnt.pill{background:var(--chip-bg);border-radius:7px;padding:0 5px;font-size:10.5px;line-height:15px}
+.ind1{padding-left:30px}.ind2{padding-left:44px}
+/* 来源图标（M6 新增两种：读索引 / 直接读文件） */
+.row .src{margin-left:5px;flex:none;display:flex;align-items:center;color:#A9A9B2}
+.row .src svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.7}
+.row.idx .src{color:var(--selected)}
+.row.direct .src{color:var(--warn)}
+.row.offline .name{color:#9A9C9F}
+/* 相册缩略图行 */
+.row .ab{width:18px;height:18px;border-radius:5px;flex:none;margin-right:7px;background:linear-gradient(135deg,#DCE3EE,#AEB9CA)}
+/* 照片托盘 TRAY */
+.tray{flex:none;border-top:1px solid var(--hairline);background:var(--sidebar-bg)}
+.tray .th{height:22px;display:flex;align-items:center;gap:6px;padding:0 10px;font-size:10.5px;color:var(--text-secondary);cursor:pointer}
+.tray .th:hover{background:var(--sidebar-hover)}
+.tray .th .sp{flex:1}
+.tray .strip{height:92px;display:flex;align-items:center;gap:6px;padding:0 10px;overflow:hidden}
+.tray .t56{flex:none;width:56px;height:56px;border-radius:8px;box-shadow:var(--thumb-shadow);background:linear-gradient(135deg,#CFD8E4,#9FADC0)}
+
+/* ============ 主区 ============ */
+.main{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--grid-bg);margin-left:9px;margin-right:12px;margin-top:8px;margin-bottom:12px}
+.content{flex:1;overflow:auto;position:relative;min-height:0}
+/* 日期分组头 GROUP_HEADER_H = 30 */
+.ghead{height:30px;background:var(--header-bg);display:flex;align-items:center;padding:0 12px;font-size:11.5px;color:#3C3C3C;font-weight:600;position:sticky;top:0;z-index:3}
+.ghead .cnt{margin-left:8px;font-weight:400;color:#5E5E5E;font-size:11px}
+/* 栅格 CELL_GAP=12 GRID_PAD=24 */
+.grid{padding:0 24px 24px;display:grid;grid-template-columns:repeat(6,1fr);gap:12px}
+.cell{position:relative;aspect-ratio:1/1;border-radius:8px;overflow:hidden;cursor:pointer;box-shadow:var(--thumb-shadow);background:linear-gradient(135deg,#CFD6DF,#AEB8C6)}
+.cell:hover{outline:1px solid rgba(4,133,247,.55);outline-offset:-1px}
+.cell.sel{outline:2px solid var(--selected);outline-offset:-2px}
+.cell.cur{outline:1px solid var(--selected);outline-offset:-1px}
+.cell.ph{background:repeating-linear-gradient(45deg,#EFEFF1,#EFEFF1 7px,#F6F6F7 7px,#F6F6F7 14px)}
+.cell.cloud{background:#EDEDED}
+/* 选中徽标：亮色 22px 直径（r=11），左上 8 */
+.chk{position:absolute;left:8px;top:8px;width:22px;height:22px;border-radius:50%;background:var(--selected);display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 2px #fff}
+.chk svg{width:12px;height:12px;stroke:#fff;stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+/* 星标徽标：右上，r=(w*.14).clamp(3.5,7)，暗底 */
+.star{position:absolute;right:6px;top:6px;width:14px;height:14px;border-radius:50%;background:rgba(0,0,0,.59);display:flex;align-items:center;justify-content:center}
+.star svg{width:9px;height:9px;fill:var(--star);stroke:none}
+/* M6 新增：评分 1–5（小星串，替换单一星标） */
+.rating{position:absolute;right:5px;top:5px;display:flex;gap:1px;background:rgba(0,0,0,.55);border-radius:9px;padding:2px 4px}
+.rating svg{width:8px;height:8px;stroke:none}
+.rating .on{fill:var(--star)}
+.rating .off{fill:rgba(255,255,255,.3)}
+/* M6 新增：旗标（Pick）左上三角，与选中徽标错开 */
+.flag{position:absolute;left:6px;bottom:6px;width:14px;height:14px;display:flex;align-items:center;justify-content:center}
+.flag svg{width:13px;height:13px;fill:#FFFFFF;stroke:rgba(0,0,0,.35);stroke-width:1}
+.fn{position:absolute;left:0;right:0;bottom:0;background:linear-gradient(transparent,rgba(0,0,0,.55));color:#fff;font-size:9.5px;padding:8px 5px 2px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;transition:.12s}
+.cell:hover .fn{opacity:1}
+
+/* ============ 底栏 STATUS_H = 32 ============ */
+.status{height:32px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px;font-size:11.5px;color:var(--status-text);background:var(--chrome-bg);border-top:1px solid var(--hairline);border-radius:0 0 8px 8px}
+.status .sp{flex:1}
+.idxbtn{height:22px;min-width:104px;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:5px;border-radius:11px;padding:0 9px;cursor:pointer;position:relative;font-size:11.5px;color:var(--text-secondary)}
+.idxbtn:hover{background:rgba(0,0,0,.05)}
+.idxbtn .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}
+.idxbtn.busy .dot{background:var(--progress)}
+.idxbtn.warn .dot{background:var(--warn)}
+.idxbtn .badge{position:absolute;top:-3px;right:-4px;width:14px;height:14px;border-radius:50%;background:var(--danger);color:#fff;font-size:9px;display:flex;align-items:center;justify-content:center;font-weight:600}
+.idxpill{width:210px;height:18px;display:flex;flex-direction:column;justify-content:center;gap:2px;cursor:pointer;padding:0 2px}
+.idxpill .lbl{font-size:9.5px;color:var(--text-secondary);display:flex;justify-content:space-between}
+.idxpill .bar{height:4px;border-radius:2px;background:rgba(0,0,0,.09);overflow:hidden}
+.idxpill .bar i{display:block;height:100%;background:var(--progress);border-radius:2px}
+
+/* ============ 菜单 / 浮层 / 对话框 ============ */
+.menu{position:absolute;background:#fff;border:1px solid rgba(0,0,0,.10);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.18),0 2px 6px rgba(0,0,0,.09);padding:5px;min-width:200px;max-width:300px;z-index:50}
+.menu .it{display:flex;align-items:center;gap:8px;padding:5px 9px;border-radius:6px;font-size:12px;color:var(--text-primary);cursor:pointer;white-space:nowrap}
+.menu .it:hover{background:var(--accent-soft)}
+.menu .it .sp{flex:1}
+.menu .it .ck{width:12px;flex:none;color:var(--selected);font-size:11px}
+.menu .it .hint{font-size:10px;color:var(--text-disabled)}
+.menu .it.dis{color:var(--text-disabled);cursor:default}
+.menu .it.dis:hover{background:none}
+.menu .div{height:1px;background:rgba(0,0,0,.07);margin:4px 3px}
+.menu .hdr{font-size:9.5px;font-weight:600;letter-spacing:.6px;color:var(--sidebar-section-text);padding:5px 9px 3px;text-transform:uppercase}
+.menu.wrap .it{white-space:normal;line-height:1.55;align-items:flex-start}
+
+.scrim{position:absolute;inset:0;background:rgba(20,26,36,.34);display:flex;align-items:center;justify-content:center;z-index:70}
+.dlg{background:#fff;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.3);min-width:360px;max-width:540px;overflow:hidden}
+.dlg .h{padding:15px 18px 6px;font-size:13.5px;font-weight:600}
+.dlg .b{padding:0 18px 14px;font-size:12px;color:var(--text-secondary);line-height:1.7}
+.dlg .b .note{margin-top:9px;font-size:11px;color:#8A8F96;background:#F7F8F9;border-radius:6px;padding:7px 9px;line-height:1.6}
+.dlg .f{padding:10px 18px 14px;display:flex;gap:8px;justify-content:flex-end;background:#FAFBFC;border-top:1px solid rgba(0,0,0,.07)}
+.btn{border:0;border-radius:8px;padding:6px 14px;font:12px inherit;cursor:pointer;background:#fff;color:var(--text-primary);box-shadow:0 1px 2px rgba(0,0,0,.1),0 0 0 1px rgba(0,0,0,.09)}
+.btn:hover{background:#F6F7F8}
+.btn.pri{background:var(--selected);color:#fff;box-shadow:0 1px 3px rgba(4,133,247,.4)}
+.btn.dan{background:var(--danger);color:#fff}
+.btn.sm{padding:4px 10px;font-size:11px}
+.btn.ghost{box-shadow:none;background:transparent;color:var(--text-secondary)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+
+.toast{position:absolute;bottom:48px;left:50%;transform:translateX(-50%) translateY(14px);opacity:0;background:#fff;border-radius:999px;padding:8px 18px;box-shadow:0 6px 24px rgba(0,0,0,.2),0 1px 3px rgba(0,0,0,.12);font-size:12px;transition:.24s;z-index:90;white-space:nowrap}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.toast .ck{color:var(--ok);margin-right:5px}
+
+/* ============ 查看器（TOP_H=32 / STATUS_H=20 / INFO_W=328） ============ */
+.viewer{position:absolute;inset:0;background:var(--viewer-bg);display:flex;flex-direction:column;z-index:40}
+.vtop{height:32px;flex:none;background:var(--viewer-chrome);display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid rgba(255,255,255,.06);overflow:hidden}
+.vtop>*{flex:none;white-space:nowrap}
+.vtop .sp{flex:1}
+.vtbtn{height:22px;min-width:22px;border-radius:6px;padding:0 7px;display:flex;align-items:center;justify-content:center;gap:5px;color:rgba(232,232,232,.88);font-size:11px;cursor:pointer}
+.vtbtn:hover{background:rgba(255,255,255,.12)}
+.vtbtn.on{background:rgba(255,255,255,.16);color:#fff}
+.vtbtn svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+/* 缩放簇：一条圆角轨道内 适合 / 100% / − / + */
+.zoomtrack{height:22px;border-radius:6px;background:rgba(255,255,255,.08);display:flex;align-items:center;padding:0 2px}
+.zoomtrack .z{height:20px;min-width:26px;border-radius:5px;display:flex;align-items:center;justify-content:center;font-size:10.5px;color:rgba(232,232,232,.75);cursor:pointer;padding:0 5px}
+.zoomtrack .z:hover{background:rgba(255,255,255,.1)}
+.zoomtrack .z.on{background:rgba(255,255,255,.18);color:#fff}
+.zoomtrack .read{min-width:34px;text-align:center;font-size:10.5px;color:rgba(232,232,232,.6);font-variant-numeric:tabular-nums}
+.vtop .name{color:rgba(232,232,232,.85);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;max-width:280px}
+.vbody{flex:1;display:flex;min-height:0}
+.vstage{flex:1;display:flex;align-items:center;justify-content:center;position:relative;padding:16px;min-width:0}
+.vimg{width:100%;height:100%;border-radius:3px;background:radial-gradient(circle at 34% 28%,#4A5A70,#2B3648 55%,#1E2632);display:flex;align-items:center;justify-content:center;color:#8794A8;font-size:11.5px;position:relative}
+/* 信息栏固定 328（INFO_W） */
+.vpanel{width:328px;flex:none;background:var(--viewer-chrome);border-left:1px solid rgba(255,255,255,.06);overflow:auto;padding:11px 13px;color:var(--viewer-text)}
+.vpanel .ph{font-size:9.5px;letter-spacing:.8px;color:rgba(232,232,232,.45);text-transform:uppercase;margin:12px 0 6px;display:flex;align-items:center;gap:6px}
+.vpanel .ph:first-child{margin-top:0}
+.vpanel .ph .src{margin-left:auto;font-size:9px;letter-spacing:0;text-transform:none;border-radius:4px;padding:0 4px;line-height:14px;background:rgba(255,255,255,.1);color:rgba(232,232,232,.6)}
+.vpanel .kv{display:flex;font-size:11px;line-height:1.8;gap:8px}
+.vpanel .kv .k{width:62px;flex:none;color:rgba(232,232,232,.45)}
+.vpanel .kv .v{flex:1;word-break:break-all}
+.vpanel .kv .v.dim{color:rgba(232,232,232,.4)}
+.vpanel .hist{height:78px;border-radius:5px;background:rgba(255,255,255,.05);display:flex;align-items:flex-end;gap:1px;padding:5px;margin-bottom:4px}
+.vpanel .hist i{flex:1;background:rgba(232,232,232,.42);border-radius:1px}
+.vpanel .notice{border-radius:6px;background:rgba(200,134,30,.14);border:1px solid rgba(200,134,30,.35);padding:6px 8px;font-size:10.5px;line-height:1.6;color:rgba(232,232,232,.8);margin:8px 0}
+.vpanel .notice b{color:#E9B45C}
+/* 评分 / 旗标 行（M6） */
+.vrate{display:flex;align-items:center;gap:3px;margin:4px 0 2px}
+.vrate svg{width:14px;height:14px;stroke:none;cursor:pointer}
+.vrate .on{fill:var(--star)}
+.vrate .off{fill:rgba(255,255,255,.22)}
+.vrate .lb{margin-left:auto;font-size:10px;color:rgba(232,232,232,.45)}
+.vfoot{height:20px;flex:none;background:var(--viewer-chrome);border-top:1px solid rgba(255,255,255,.06);display:flex;align-items:center;gap:10px;padding:0 10px;font-size:10px;color:rgba(232,232,232,.62);overflow:hidden;white-space:nowrap}
+.vfoot>*{flex:none}
+.vfoot .sep{width:1px;height:10px;background:rgba(255,255,255,.13)}
+/* 并排比较：同步锁 */
+.vcmp{display:flex;gap:2px;width:100%;height:100%;position:relative}
+.vcmp>.pane{flex:1;border-radius:3px;background:radial-gradient(circle at 34% 28%,#4A5A70,#2B3648 55%,#1E2632);display:flex;align-items:center;justify-content:center;color:#8794A8;font-size:11.5px;position:relative;min-width:0}
+.vcmp .lbl{position:absolute;left:8px;top:6px;font-size:10px;color:rgba(232,232,232,.75);background:rgba(0,0,0,.45);border-radius:4px;padding:1px 6px;z-index:2}
+.synclock{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:5;flex:none;width:34px;height:34px;border-radius:50%;background:rgba(0,0,0,.6);border:1px solid rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center;box-shadow:0 4px 16px rgba(0,0,0,.4);cursor:pointer}
+.synclock svg{width:16px;height:16px;stroke:#fff;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.synclock.locked{background:rgba(4,133,247,.85)}
+
+/* ============ M6 照片编辑台 ============ */
+.editor{position:absolute;inset:0;background:#F4F4F5;display:flex;flex-direction:column;z-index:40}
+.edtop{height:52px;flex:none;background:#FFFFFF;border-bottom:1px solid var(--hairline);display:flex;align-items:center;gap:8px;padding:0 12px}
+.edtop .back{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-secondary);cursor:pointer;border-radius:7px;padding:4px 8px}
+.edtop .back:hover{background:var(--sidebar-hover)}
+.edtop .back svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8}
+.edtop .title{font-size:12.5px;font-weight:600;margin-left:2px}
+.edtop .dirty{font-size:10.5px;color:var(--warn);background:rgba(200,134,30,.1);border-radius:5px;padding:1px 7px}
+.edtop .sp{flex:1}
+.edtop .histbtn{width:28px;height:28px;border-radius:7px;display:flex;align-items:center;justify-content:center;color:var(--toolbar-icon);cursor:pointer}
+.edtop .histbtn:hover{background:var(--sidebar-hover)}
+.edtop .histbtn.dis{color:var(--text-disabled);cursor:default}
+.edtop .histbtn.dis:hover{background:none}
+.edtop .histbtn svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.edbody{flex:1;display:flex;min-height:0}
+/* 左参数面板 300 */
+.edpanel{width:300px;flex:none;background:#FFFFFF;border-right:1px solid var(--hairline);display:flex;flex-direction:column}
+.edtabs{height:38px;flex:none;display:flex;padding:0 8px;gap:2px;border-bottom:1px solid var(--hairline);align-items:stretch}
+.edtabs .t{flex:1;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--text-secondary);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+.edtabs .t:hover{color:var(--text-primary)}
+.edtabs .t.on{color:var(--selected);border-bottom-color:var(--selected);font-weight:600}
+.edscroll{flex:1;overflow:auto;padding:4px 0 12px}
+/* 折叠块：每个工具一组 */
+.tool{border-bottom:1px solid var(--hairline)}
+.tool .th{height:34px;display:flex;align-items:center;gap:6px;padding:0 12px;font-size:12px;cursor:pointer;color:var(--text-primary)}
+.tool .th:hover{background:#FAFAFB}
+.tool .th .tri{width:12px;height:12px;flex:none;display:flex;align-items:center;justify-content:center;color:var(--text-disabled)}
+.tool .th .tri svg{width:9px;height:9px;stroke:currentColor;fill:none;stroke-width:2.1;transition:transform .12s}
+.tool.closed .th .tri svg{transform:rotate(-90deg)}
+.tool .th .sp{flex:1}
+.tool .th .val{font-size:10.5px;color:var(--text-disabled);font-variant-numeric:tabular-nums}
+.tool .tb{padding:2px 12px 12px;display:block}
+.tool.closed .tb{display:none}
+.tool .tb.hidden{display:none}
+.sld{display:flex;align-items:center;gap:8px;height:26px}
+.sld .track{flex:1;height:4px;border-radius:2px;background:var(--track-bg);position:relative}
+.sld .track i{position:absolute;left:0;top:0;height:100%;border-radius:2px;background:var(--selected)}
+.sld .track b{position:absolute;top:50%;width:12px;height:12px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3),0 0 0 1px rgba(0,0,0,.08);transform:translate(-50%,-50%);left:60%}
+.sld .num{width:38px;text-align:right;font-size:10.5px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.chips .c{border:1px solid var(--cell-border);border-radius:7px;padding:3px 9px;font-size:11px;color:var(--text-secondary);cursor:pointer;background:#fff}
+.chips .c:hover{border-color:var(--selected);color:var(--selected)}
+.chips .c.on{background:var(--selected);border-color:var(--selected);color:#fff}
+.tbtnrow{display:flex;gap:6px;margin-top:8px}
+.tbtnrow .b{flex:1;border:1px solid var(--cell-border);border-radius:7px;padding:5px 0;text-align:center;font-size:11px;color:var(--text-secondary);cursor:pointer;background:#fff}
+.tbtnrow .b:hover{border-color:var(--selected);color:var(--selected)}
+.note-sm{font-size:10px;color:var(--text-disabled);line-height:1.6;margin-top:6px}
+/* 12 项特效：两列卡 */
+.fxgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.fx{border:1px solid var(--cell-border);border-radius:8px;padding:6px 8px;font-size:11px;color:var(--text-secondary);cursor:pointer;display:flex;align-items:center;gap:5px;background:#fff}
+.fx:hover{border-color:var(--selected);color:var(--selected)}
+.fx.on{border-color:var(--selected);background:var(--accent-soft);color:var(--selected);font-weight:600}
+.fx .dot{width:5px;height:5px;border-radius:50%;background:currentColor;flex:none}
+/* 中间画布 */
+.edstage{flex:1;display:flex;flex-direction:column;min-width:0;background:#F4F4F5}
+.edcanvas{flex:1;display:flex;align-items:center;justify-content:center;padding:20px;min-height:0;position:relative}
+.edphoto{width:100%;height:100%;border-radius:4px;background:radial-gradient(circle at 34% 28%,#6E7F96,#3B4A5E 60%,#2A3444);box-shadow:0 8px 40px rgba(20,30,48,.28);display:flex;align-items:center;justify-content:center;color:#C9D2DF;font-size:12px;position:relative;overflow:hidden}
+/* 剪裁覆盖层：网格 + 九宫格把手 */
+.cropgrid{position:absolute;inset:12%;border:1px solid rgba(255,255,255,.85);box-shadow:0 0 0 9999px rgba(0,0,0,.5)}
+.cropgrid .l{position:absolute;background:rgba(255,255,255,.35)}
+.cropgrid .l.v1{left:33.33%;top:0;bottom:0;width:1px}
+.cropgrid .l.v2{left:66.66%;top:0;bottom:0;width:1px}
+.cropgrid .l.h1{top:33.33%;left:0;right:0;height:1px}
+.cropgrid .l.h2{top:66.66%;left:0;right:0;height:1px}
+.cropgrid .hd{position:absolute;width:14px;height:14px;background:#fff;border-radius:3px;box-shadow:0 1px 3px rgba(0,0,0,.4)}
+/* 拉直网格 */
+.straightgrid{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.18) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.18) 1px,transparent 1px);background-size:32px 32px}
+/* 红眼 / 修复：取景圈 */
+.spot{position:absolute;width:44px;height:44px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.4);left:46%;top:36%}
+/* 文本叠加 */
+.textlay{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border:1px dashed rgba(255,255,255,.8);padding:4px 10px;font-size:18px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.6);white-space:nowrap}
+/* A|A 前后对比滑块 */
+.abwrap{position:relative;width:100%;height:100%;border-radius:4px;overflow:hidden}
+.abbefore{position:absolute;inset:0;background:radial-gradient(circle at 34% 28%,#8C8577,#5A5348 60%,#3E3931);display:flex;align-items:center;justify-content:center;color:#D8D2C4;font-size:12px}
+.abafter{position:absolute;inset:0;clip-path:inset(0 50% 0 0);background:radial-gradient(circle at 34% 28%,#6E7F96,#3B4A5E 60%,#2A3444);display:flex;align-items:center;justify-content:center;color:#C9D2DF;font-size:12px}
+.abhandle{position:absolute;top:0;bottom:0;left:50%;width:2px;background:#fff;box-shadow:0 0 8px rgba(0,0,0,.5);cursor:ew-resize}
+.abhandle .g{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:30px;height:30px;border-radius:50%;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;font-size:11px;color:#3F3F46}
+.abtag{position:absolute;top:8px;font-size:10px;color:#fff;background:rgba(0,0,0,.5);border-radius:4px;padding:1px 6px}
+/* 底部胶片条（编辑器内） */
+.edfilm{height:72px;flex:none;display:flex;align-items:center;gap:6px;padding:0 12px;background:#FFFFFF;border-top:1px solid var(--hairline);overflow:hidden}
+.edfilm .f{width:52px;height:52px;border-radius:7px;flex:none;background:linear-gradient(135deg,#CFD8E4,#9FADC0);box-shadow:var(--thumb-shadow);position:relative}
+.edfilm .f.cur{outline:2px solid var(--selected);outline-offset:1px}
+.edfilm .f .b{position:absolute;right:-3px;top:-3px;width:13px;height:13px;border-radius:50%;background:var(--selected);color:#fff;font-size:8.5px;display:flex;align-items:center;justify-content:center;font-weight:700}
+.edfilm .sp{flex:1}
+.edfilm .cnt{font-size:11px;color:var(--text-secondary)}
+
+/* ============ 幻灯片播放 ============ */
+.slideshow{position:absolute;inset:0;background:#000;display:flex;align-items:center;justify-content:center;z-index:40}
+.slideshow .ph{color:#5A5A5A;font-size:13px}
+.slslideshow .hud{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;background:rgba(30,30,30,.85);border-radius:999px;padding:7px 14px;color:rgba(255,255,255,.85);font-size:11.5px;opacity:0;transition:.2s}
+.hudshow{opacity:1!important}
+.hud .b{width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.hud .b:hover{background:rgba(255,255,255,.15)}
+.hud .b svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.8}
+.hud .sp{width:1px;height:14px;background:rgba(255,255,255,.2)}
+
+/* ============ 演示辅助 ============ */
+.demo-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.demo-1{display:flex;flex-direction:column;gap:0}
+.cardframe{background:#F6F7F9;border:1px solid #ECEEF1;border-radius:10px;padding:14px;position:relative;min-height:360px}
+.cardframe .bar2{height:34px;background:#fff;border-radius:8px;display:flex;align-items:center;padding:0 10px;gap:8px;box-shadow:0 1px 3px rgba(0,0,0,.08);margin-bottom:10px;font-size:12px}
+.cardframe .bar2 .sp{flex:1}
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;padding:54px 24px;color:var(--text-secondary);text-align:center}
+.empty .big{font-size:13.5px;color:var(--text-primary);font-weight:600}
+table.pt{width:100%;border-collapse:collapse;font-size:11.5px}
+table.pt th,table.pt td{border:1px solid var(--shell-line);padding:5px 8px;text-align:left;vertical-align:top}
+table.pt th{background:#F7F8FA;font-weight:600;color:var(--shell-ink)}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="nav">
+    <h1>OpenPicasa M6</h1>
+    <p class="sub">全功能界面原型 · 18 屏 · 按现行实现几何重画<br>顶栏 84 / 侧栏 228 / 查看器顶 32</p>
+    <div class="grp">P0 左栏与导入</div>
+    <button data-go="s1"><span class="sid">s1</span>左栏：时间与标签折叠</button>
+    <button data-go="s2"><span class="sid">s2</span>导入文件夹：来源模式</button>
+    <button data-go="s3"><span class="sid">s3</span>左栏：两种来源图标</button>
+    <div class="grp">P0 查看器</div>
+    <button data-go="s4"><span class="sid">s4</span>查看器：顶栏与底栏压缩</button>
+    <button data-go="s5"><span class="sid">s5</span>查看器：100% 口径（定案 A）</button>
+    <button data-go="s6"><span class="sid">s6</span>信息栏：EXIF 改读索引</button>
+    <button data-go="s7"><span class="sid">s7</span>翻页：预加载与过期取消</button>
+    <div class="grp">P1 功能</div>
+    <button data-go="s8"><span class="sid">s8</span>并排比较：同步锁</button>
+    <button data-go="s9"><span class="sid">s9</span>照片编辑台：基本修正</button>
+    <button data-go="s10"><span class="sid">s10</span>编辑台：微调与特效</button>
+    <button data-go="s11"><span class="sid">s11</span>编辑台：剪裁与拉直</button>
+    <button data-go="s12"><span class="sid">s12</span>编辑台：修改前后对比</button>
+    <button data-go="s13"><span class="sid">s13</span>批量编辑与导出</button>
+    <button data-go="s14"><span class="sid">s14</span>幻灯片基础播放</button>
+    <button data-go="s15"><span class="sid">s15</span>评分与旗标</button>
+    <div class="grp">P1 导入与索引</div>
+    <button data-go="s18"><span class="sid">s18</span>大包导入：边建边看</button>
+    <div class="grp">状态与追溯</div>
+    <button data-go="s16"><span class="sid">s16</span>全局状态与失败反馈</button>
+    <button data-go="s17"><span class="sid">s17</span>追溯矩阵</button>
+    <div class="note">
+      <b>几何取自</b> <code>theme.rs</code> <code>viewer.rs</code><br>
+      标 <span class="opt">OPT</span> 的是本档新控件，主题里没有对应 token。
+    </div>
+  </aside>
+  <div class="stage">
+    <div class="stage-bar">
+      <div class="t" id="stageTitle">左栏：时间与标签折叠</div>
+      <div class="d" id="stageDesc"></div>
+      <div class="tag" id="stageAnchor"></div>
+    </div>
+    <div class="canvas" id="canvas"></div>
+  </div>
+</div>
+<script>
+/* ============ 图标（描边路径，取 lucide 风格；只画原型用得到的） ============ */
+const P = {
+  sidebar:'M3 4h18v16H3z M9 4v16',
+  import:'M12 3v12 M7 10l5 5 5-5 M4 20h16',
+  slideshow:'M3 5h18v11H3z M8 20h8',
+  edit:'M4 20h4l10-10-4-4L4 16z M14 6l4 4',
+  heart:'M12 20s-7-4.5-7-9.5A4 4 0 0 1 12 7a4 4 0 0 1 7 3.5c0 5-7 9.5-7 9.5z',
+  info:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 11v5 M12 8h.01',
+  tag:'M3 12V4h8l9 9-8 8-9-9z M7.5 7.5h.01',
+  tray:'M4 5h16v10H4z M4 15h4l1.5 2h5L16 15h4',
+  search:'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z M20 20l-4-4',
+  sort:'M4 7h10 M4 12h7 M4 17h4 M17 6v12 M17 18l3-3 M17 18l-3-3',
+  filter:'M4 6h16 M7 12h10 M10 18h4',
+  more:'M6 12h.01 M12 12h.01 M18 12h.01',
+  grid:'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
+  cols:'M4 4h4v16H4z M10 4h4v16h-4z M16 4h4v16h-4z',
+  rows:'M4 5h16v4H4z M4 11h16v4H4z M4 17h16v3H4z',
+  check:'M5 13l4 4 10-11',
+  star:'M12 3l2.6 5.6 6 .8-4.4 4.3 1.1 6-5.3-2.9-5.3 2.9 1.1-6L3.4 9.4l6-.8z',
+  chevR:'M9 5l7 7-7 7',
+  chevD:'M5 9l7 7 7-7',
+  back:'M15 6l-6 6 6 6',
+  reveal:'M12 21s7-6 7-11a7 7 0 1 0-14 0c0 5 7 11 7 11z M12 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  compare:'M12 3v18 M5 8h4v8H5z M15 8h4v8h-4z',
+  bg:'M4 5h16v14H4z M8 11a1.6 1.6 0 1 0 0-3.2A1.6 1.6 0 0 0 8 11z M5 17l5-4 3 2 3-3 3 3',
+  undo:'M9 7L4 12l5 5 M4 12h9a6 6 0 0 1 0 12h-1',
+  redo:'M15 7l5 5-5 5 M20 12h-9a6 6 0 0 0 0 12h1',
+  rotateL:'M4 9h9a5 5 0 1 1 0 10H9 M4 9l3-3 M4 9l3 3',
+  rotateR:'M20 9h-9a5 5 0 1 0 0 10h4 M20 9l-3-3 M20 9l-3 3',
+  flipH:'M12 3v18 M8 8L4 12l4 4 M16 8l4 4-4 4',
+  flipV:'M3 12h18 M8 8l4-4 4 4 M8 16l4 4 4-4',
+  crop:'M6 3v14h14 M3 6h14v14',
+  straighten:'M3 18L21 6 M6 20h4 M14 4h4',
+  eye:'M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+  heal:'M12 4l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L4.8 9.3l5-.7z',
+  text:'M5 6V4h14v2 M12 4v16 M9 20h6',
+  wand:'M4 20l9-9 M14 4l1 3 3 1-3 1-1 3-1-3-3-1 3-1z M19 13l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z',
+  sliders:'M4 8h9 M17 8h3 M4 16h3 M11 16h9 M15 8a2 2 0 1 0 0-.01 M9 16a2 2 0 1 0 0-.01',
+  fx:'M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z M18 16l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z',
+  lock:'M6 11h12v9H6z M9 11V8a3 3 0 0 1 6 0v3',
+  unlock:'M6 11h12v9H6z M9 11V8a3 3 0 0 1 5.6-1.5',
+  play:'M8 5l11 7-11 7z',
+  pause:'M9 5v14 M15 5v14',
+  close:'M6 6l12 12 M18 6L6 18',
+  plus:'M12 5v14 M5 12h14',
+  minus:'M5 12h14',
+  folder:'M3 6h6l2 2h10v11H3z',
+  folderOpen:'M3 7h6l2 2h10l-2 9H4z',
+  db:'M12 6c4.4 0 8-1.3 8-3S16.4 0 12 0 4 1.3 4 3s3.6 3 8 3z M4 3v18c0 1.7 3.6 3 8 3s8-1.3 8-3V3 M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
+  disk:'M4 5h16v14H4z M7 5v6h10V5',
+  flag:'M6 21V4h10l-2 4 2 4H6',
+  download:'M12 4v10 M8 11l4 4 4-4 M4 19h16',
+  exportI:'M12 15V5 M8 8l4-4 4 4 M4 19h16',
+  trash:'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13',
+  image:'M4 5h16v14H4z M9 11a1.6 1.6 0 1 0 0-3.2A1.6 1.6 0 0 0 9 11z M4 17l5-4 3 2 3-3 5 5',
+  batch:'M4 8h12v12H4z M8 8V4h12v12h-4',
+  clock:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 7v5l3 2'
+};
+function svg(p, ex){ return '<svg viewBox="0 0 24 24" ' + (ex||'') + ' aria-hidden="true"><path d="'+p+'"/></svg>'; }
+function I(k, ex){ return svg(P[k], ex); }
+
+/* ============ 组件 ============ */
+const GRADS = [
+  'linear-gradient(135deg,#DCE3EE,#AEB9CA)','linear-gradient(135deg,#E6DCCB,#C0A882)',
+  'linear-gradient(135deg,#CBDCE0,#8FB0B8)','linear-gradient(135deg,#E8D3D0,#C39A94)',
+  'linear-gradient(135deg,#D3DCE6,#9AA8BC)','linear-gradient(135deg,#E0E4C8,#AFB886)',
+  'linear-gradient(135deg,#DFD5E8,#A995C2)','linear-gradient(135deg,#D8E2D6,#9CB39A)'
+];
+function cell(o){
+  o = o || {};
+  let cls = 'cell' + (o.ph?' ph':'') + (o.sel?' sel':'') + (o.cur?' cur':'') + (o.cloud?' cloud':'');
+  let bg = o.g!=null ? 'background:'+GRADS[o.g%GRADS.length]+';' : '';
+  let inner = '';
+  if(o.cloud) inner = '<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#C4C4C8">'+I('image','style="width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.4"')+'</div>';
+  if(o.ph) inner = '<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#B4B4BA;font-size:10px">读取中</div>';
+  if(o.sel) inner += '<div class="chk">'+I('check')+'</div>';
+  if(o.rating!=null && !o.cloud){
+    let s=''; for(let i=1;i<=5;i++) s += svg(P.star,'class="'+(i<=o.rating?'on':'off')+'"');
+    inner += '<div class="rating">'+s+'</div>';
+  } else if(o.star){
+    inner += '<div class="star">'+I('star')+'</div>';
+  }
+  if(o.flag) inner += '<div class="flag">'+I('flag','style="stroke:rgba(0,0,0,.3);stroke-width:1.2"')+'</div>';
+  if(o.file) inner += '<div class="fn">'+o.file+'</div>';
+  return '<div class="'+cls+'" style="'+bg+'">'+inner+'</div>';
+}
+function fill(n){
+  let s='';
+  for(let i=0;i<n;i++) s += cell({g:i, star:(i===3||i===9), file:'IMG_'+(1200+i)+'.jpg'});
+  return s;
+}
+function grid(body, extra){ return '<div class="grid" '+(extra||'')+'>'+body+'</div>'; }
+function ghead(label, cnt){ return '<div class="ghead">'+label+'<span class="cnt">'+cnt+'</span></div>'; }
+
+/* 左栏分组头：M6 起「时间」有独立组头 */
+function sec(t, o){
+  o = o || {};
+  let cls = 'sec' + (o.closed?' closed':'');
+  let tri = '<div class="tri">'+I(o.closed?'chevR':'chevD')+'</div>';
+  let actions = '';
+  if(o.plus) actions += '<div class="mini">'+I('plus')+'</div>';
+  if(o.more) actions += '<div class="mini">'+I('more')+'</div>';
+  return '<div class="'+cls+'">'+tri+'<span>'+t+'</span><span class="sp"></span>'+actions+'</div>';
+}
+function row(name, o){
+  o = o || {};
+  let cls = 'row' + (o.on?' on':'') + (o.focus?' focus':'') + (o.offline?' offline':'') + (o.idx?' idx':'') + (o.direct?' direct':'');
+  let pad = o.indent ? ' style="padding-left:'+(14+o.indent*16)+'px"' : '';
+  let ico = '';
+  if(o.icon) ico = '<div class="ico">'+I(o.icon)+'</div>';
+  else if(o.album) ico = '<div class="ab"></div>';
+  let src = '';
+  if(o.src==='idx') src = '<div class="src" data-tip="读索引（先建库，浏览走索引）">'+I('db')+'</div>';
+  if(o.src==='direct') src = '<div class="src" data-tip="直接读文件（不建索引）">'+I('disk')+'</div>';
+  let cnt = o.cnt!=null ? '<div class="cnt'+(o.pill?' pill':'')+'">'+o.cnt+'</div>' : '';
+  return '<div class="'+cls+'"'+pad+'>'+ico+'<div class="name">'+name+'</div>'+src+cnt+'</div>';
+}
+function sidebar(o){
+  o = o || {};
+  let h = '';
+  h += sec('图库', {});
+  h += row('所有照片', {icon:'image', cnt:'12,480', on: o.on==='all'});
+  h += row('最近更改', {icon:'clock', cnt:'386'});
+  h += row('星标', {icon:'star', cnt:'1,024'});
+  /* M6 新增：时间 独立组头 */
+  h += sec('时间', {closed:o.timeClosed});
+  if(!o.timeClosed){
+    h += row('2026 年', {indent:1, cnt:'5,204'});
+    h += row('2025 年', {indent:1, cnt:'4,118'});
+    h += row('2024 年', {indent:1, cnt:'1,902', on:o.on==='2024'});
+    h += row('2023 年', {indent:1, cnt:'1,256'});
+    h += row('2022 年', {indent:1, cnt:'986'});
+    h += row('2021 年', {indent:1, cnt:'1,140'});
+    h += row('2020 年', {indent:1, cnt:'734'});
+    h += row('2019 年', {indent:1, cnt:'512'});
+  }
+  h += sec('标签', {plus:true, more:true, closed:o.tagClosed});
+  if(!o.tagClosed){
+    h += row('旅行', {icon:'tag', cnt:'248'});
+    h += row('家人', {icon:'tag', cnt:'1,930'});
+    h += row('待整理', {icon:'tag', cnt:'62', on:o.on==='tag'});
+  }
+  h += sec('相册', {plus:true});
+  h += row('京都 2024', {album:true, cnt:'186', on:o.on==='album'});
+  h += row('雪山', {album:true, cnt:'74'});
+  h += row('海边 2025', {album:true, cnt:'93'});
+  h += sec('文件夹', {plus:true});
+  h += row('Pictures', {icon:'folder'});
+  h += row('2026 春', {indent:1, icon:'folder', src:'idx', cnt:'1,204', on:o.on==='spring'});
+  h += row('旅行素材', {indent:1, icon:'folder', src:'direct', cnt:'380', on:o.on==='direct'});
+  h += row('Downloads', {indent:1, icon:'folder', src:'direct', cnt:'96'});
+  h += row('2025 秋', {indent:1, icon:'folder', src:'idx', cnt:'640'});
+  h += row('备份盘', {indent:1, icon:'folder', src:'direct', cnt:'3,020'});
+  if(o.importSection){
+    h += sec('导入的索引', {plus:true});
+    h += row('手机同步', {icon:'folder', src:'idx', cnt:'2,410', offline:true});
+  }
+  let tray = '<div class="tray"><div class="th">'+I('tray','style="width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.7"')+'<span>照片托盘 · 3</span><span class="sp"></span><span style="font-size:10.5px;color:var(--selected)">查看</span></div>';
+  if(o.trayOpen) tray += '<div class="strip"><div class="t56"></div><div class="t56"></div><div class="t56"></div></div>';
+  tray += '</div>';
+  return '<div class="side"><div class="side-wrap"><div class="side-scroll">'+h+'</div><div class="side-scrollbar"><div class="track"></div><div class="thumb"></div></div></div>'+tray+'</div>';
+}
+
+/* 顶栏：单行 84 */
+function topbar(o){
+  o = o || {};
+  let left = '<div class="traffic"><i class="r"></i><i class="y"></i><i class="g"></i></div>'
+    + '<div class="tbtn on" data-tip="侧栏 ⌘⌥S">'+I('sidebar')+'</div>'
+    + '<div class="tbtn" data-tip="导入文件夹">'+I('import')+'</div>'
+    + '<div class="tbtn'+(o.slideshowLive?'':' dis')+'" data-tip="'+(o.slideshowLive?'幻灯片播放':'幻灯片（下一版开放）')+'">'+I('slideshow')+'</div>'
+    + '<div class="tbtn'+(o.editLive?'':' dis')+'" data-tip="'+(o.editLive?'编辑照片 ⌘E':'编辑（下一版开放）')+'">'+I('edit')+'</div>';
+  let obj = '<div class="tbtn" data-tip="收藏">'+I('heart')+'</div>'
+    + '<div class="tbtn" data-tip="说明">'+I('info')+'</div>'
+    + '<div class="tbtn on" data-tip="标签">'+I('tag')+'</div>'
+    + '<div class="tbtn" data-tip="照片托盘">'+I('tray')+'</div>';
+  let crumb = '<div class="crumb"><span class="seg2">'+ (o.root||'图库') +'</span><span class="sp">/</span><span class="seg2 cur">'+(o.crumb||'所有照片')+'</span><span class="meta">'+(o.meta||'12,480 张 · 拍摄时间：2019—2026')+'</span></div>';
+  let seg = '<div class="seg"><div class="s on">'+I('grid')+'</div><div class="s">'+I('cols')+'</div><div class="s">'+I('rows')+'</div></div>';
+  let right = '<div class="rcluster">'+seg
+    + '<div class="searchbox">'+I('search')+'<span>搜索</span></div>'
+    + '<div class="tbtn" data-tip="排序">'+I('sort')+'</div>'
+    + '<div class="tbtn" data-tip="筛选">'+I('filter')+'</div>'
+    + '<div class="tbtn" data-tip="更多">'+I('more')+'</div></div>';
+  return '<div class="topbar">'+left+obj+crumb+right+'</div>';
+}
+
+function statusbar(o){
+  o = o || {};
+  let left = o.left || '12,480 张照片';
+  let mid = o.pill ? '<div class="idxpill"><div class="lbl"><span>'+o.pill.label+'</span><span>'+o.pill.pct+'%</span></div><div class="bar"><i style="width:'+o.pill.pct+'%"></i></div></div>' : '';
+  let sel = o.sel ? '<span style="color:var(--text-secondary)">已选 '+o.sel+' 张</span>' : '';
+  let btn = '<div class="idxbtn '+(o.busy?'busy':'')+(o.warn?' warn':'')+'"><span class="dot"></span><span>'+(o.idxLabel||'索引正常')+'</span></div>';
+  return '<div class="status">'+sel+'<span class="sp"></span>'+mid+'<span class="sp"></span>'+btn+'</div>';
+}
+
+function win(o){
+  o = o || {};
+  return '<div class="win">'
+    + (o.top||'')
+    + '<div class="body">' + (o.side||'') + '<div class="main">'
+    + (o.body||'')
+    + statusbar(o.status||{})
+    + '</div></div>' + (o.over||'') + '</div>';
+}
+
+/* ============ 通用：查看器骨架 ============ */
+function viewerShell(o){
+  o = o || {};
+  let top = '<div class="vtop">'
+    + '<div class="vtbtn" data-tip="返回网格 Esc">'+I('back')+'</div>'
+    + '<div class="vtbtn" data-tip="收藏">'+I('heart')+'</div>'
+    + '<div class="vtbtn" data-tip="显示位置">'+I('reveal')+'</div>'
+    + '<div class="vtbtn'+(o.cmp?' on':'')+'" data-tip="并排比较 C">'+I('compare')+'</div>'
+    + '<div class="vtbtn" data-tip="背景 Space">'+I('bg')+'</div>'
+    + '<div class="zoomtrack">'
+    +   '<div class="z on">适合</div><div class="z">100%</div>'
+    +   '<div class="z">'+I('minus','style="width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:2"')+'</div>'
+    +   '<div class="z">'+I('plus','style="width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:2"')+'</div>'
+    +   '<div class="read">'+(o.zoomRead||'适合')+'</div>'
+    + '</div>'
+    + '<div class="sp"></div>'
+    + '<div class="name">IMG_1248.jpg</div>'
+    + '<div class="vtbtn'+(o.infoOpen!==false?' on':'')+'" data-tip="照片信息 I">'+I('info')+'</div>'
+    + '</div>';
+  let body = '<div class="vbody"><div class="vstage">'
+    + (o.stage || '<div class="vimg">IMG_1248.jpg · 4032×3024</div>')
+    + '</div>' + (o.panel||'') + '</div>';
+  let foot = '<div class="vfoot"><span>IMG_1248.jpg</span><span class="sep"></span><span>'+(o.dims||'4032 × 3024 · 12.1 MP')+'</span><span class="sep"></span><span>'+(o.date||'2026-04-18 14:32')+'</span><span class="sep"></span><span>'+(o.pos||'第 12 / 48 张')+'</span><span class="sep"></span><span style="margin-left:auto">'+ (o.hint||'← → 翻页 · Space 背景 · I 信息') +'</span></div>';
+  return '<div class="viewer">'+top+body+foot+'</div>';
+}
+
+/* ============ s1 左栏：时间与标签折叠 ============ */
+function viewS1(){
+  let w = win({
+    top: topbar({crumb:'所有照片'}),
+    side: sidebar({on:'all'}),
+    body: ghead('2026 年 4 月', ' 12 张') + grid(fill(12)) + ghead('2026 年 3 月', ' 18 张') + grid(fill(6)),
+    status: {left:'12,480 张照片'}
+  });
+  let sideClosed = '<div style="width:228px;flex:none">'+sidebar({timeClosed:true, tagClosed:true, on:'all'})+'</div>';
+  let sideOpen = '<div style="width:228px;flex:none">'+sidebar({on:'all'})+'</div>';
+  return legend([
+    ['为什么','<b>docs/21 P0-4</b>：现状左栏顺序为「图库 → 标签 → 相册 → 文件夹」，年份列表直接挂在「图库」里，没有独立组头，只能跟着图库整组收掉。<span class="badge-new">M6</span> 起给时间一个独立组头。'],
+    ['键位','组折叠沿用 <code>lib.toggle_section_collapsed(section)</code>，哨兵键 <code>\\u0000+组名</code> 写进 <code>prefs.collapsed</code> —— <b>持久化本来就通</b>，缺的是标签组头没有折叠交互（现在只有「＋ / ⋯」）。'],
+    ['几何','组头 <code>SIDEBAR_SECTION_H=27</code>，行 <code>SIDEBAR_ROW_H=30</code>，侧栏 <code>SIDEBAR_REF_W=228</code>。chevron 移到组头最左（12×12，9px 图形），与行内缩进形成「组 → 年 → 月」的层级感。'],
+    ['默认态','全部展开，与当前所见一致；不改年份筛选语义，不把完整时间轴带进来。']
+  ]) + w
+  + '<div class="cap">▲ 时间 / 标签都以独立组头出现，均可单独折叠；默认展开。</div>'
+  + '<div style="display:flex;gap:14px;margin-top:18px">'
+  +   '<div class="cardframe" style="width:250px;min-height:0;padding:8px">'+sideOpen
+  +     '<div class="cap" style="text-align:center">展开（默认）</div></div>'
+  +   '<div class="cardframe" style="width:250px;min-height:0;padding:8px">'+sideClosed
+  +     '<div class="cap" style="text-align:center">「时间」「标签」都收起</div></div>'
+  +   '<div style="flex:1;min-width:0"><table class="pt"><tr><th>组</th><th>现状</th><th>M6</th></tr>'
+  +     '<tr><td>图库</td><td>可折叠（会话级）</td><td>不变</td></tr>'
+  +     '<tr><td>时间</td><td><b>无独立组头</b>，随图库一起收</td><td>独立组头 + 独立折叠</td></tr>'
+  +     '<tr><td>标签</td><td>有组头但<b>没有折叠交互</b></td><td>接入折叠，重启保留</td></tr>'
+  +     '<tr><td>相册 / 文件夹</td><td>可折叠</td><td>不变</td></tr></table></div>'
+  + '</div>';
+}
+
+/* ============ s2 导入文件夹：来源模式 ============ */
+function viewS2(){
+  let dlg = '<div class="scrim"><div class="dlg" style="min-width:520px">'
+    + '<div class="h">添加文件夹</div>'
+    + '<div class="b">'
+    +   '<div style="display:flex;align-items:center;gap:8px;background:#F7F8F9;border-radius:7px;padding:7px 10px;margin-bottom:12px">'
+    +     I('folder','style="width:15px;height:15px;stroke:#71717A;fill:none;stroke-width:1.6"')
+    +     '<span style="color:var(--text-primary);font-size:12px">/Users/eason/Pictures/2026 春</span>'
+    +     '<span style="margin-left:auto;font-size:10.5px;color:var(--text-disabled)">约 1,204 张</span>'
+    +   '</div>'
+    +   '<div style="font-size:11px;font-weight:600;color:var(--text-primary);margin-bottom:6px">这个文件夹怎么浏览？</div>'
+    +   '<div style="border:1.5px solid var(--selected);border-radius:9px;padding:9px 11px;background:var(--accent-soft)">'
+    +     '<div style="display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-primary);font-weight:600">'
+    +       '<span style="width:14px;height:14px;border-radius:50%;border:2px solid var(--selected);display:inline-flex;align-items:center;justify-content:center"><span style="width:6px;height:6px;border-radius:50%;background:var(--selected)"></span></span>'
+    +       '先索引，再浏览　<span style="font-size:10px;font-weight:400;color:var(--selected)">默认</span>'
+    +     '</div>'
+    +     '<div style="font-size:11px;color:var(--text-secondary);line-height:1.65;margin:5px 0 0 21px">建立或更新索引后按索引浏览。可以边建边看（渐进落库），但<b>来源仍是索引</b>。照片可检索、可离线看 EXIF、可打标签加相册。</div>'
+    +   '</div>'
+    +   '<div style="border:1px solid var(--cell-border);border-radius:9px;padding:9px 11px;margin-top:8px">'
+    +     '<div style="display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-primary);font-weight:600">'
+    +       '<span style="width:14px;height:14px;border-radius:50%;border:2px solid #A1A1AA;display:inline-flex"></span>'
+    +       '不走索引，直接读文件'
+    +     '</div>'
+    +     '<div style="font-size:11px;color:var(--text-secondary);line-height:1.65;margin:5px 0 0 21px">立刻按文件系统列出并显示，不建索引，浏览也不走索引库。<b>这是这个文件夹的持续模式</b>，不是「看一眼之后再偷偷转成索引」。检索、离线 EXIF、相册等依赖索引的能力默认不承诺。</div>'
+    +   '</div>'
+    +   '<div class="note">此选择只对新添加的文件夹生效。已有文件夹不改模式，界面里也不预先做出切换入口。</div>'
+    + '</div>'
+    + '<div class="f"><button class="btn ghost">取消</button><button class="btn pri">添加</button></div>'
+    + '</div></div>';
+  return legend([
+    ['入口','三个入口共用同一个选择：顶栏「导入」、索引进度空态里的「添加文件夹」、设置页「图库来源」的「添加关注文件夹…」。指向 <code>app.rs::add_folder</code>，在 <code>pick_folder_outcome</code> 之后、<code>lib.add_root</code> 之前插入这一个询问。'],
+    ['默认','<b>先索引</b>，与今天的行为完全一致 —— 不加选择的用户不会感到任何变化。'],
+    ['措辞红线','「不走索引」不能说成「临时预览」。写明是该文件夹的持续模式，避免以后变成误导。<span class="badge-new">M6</span>'],
+    ['不做的','导入后不能改模式（本轮）。因此界面里也不出现模式切换入口 —— 有入口却不能用，比没有入口更糟。']
+  ]) + win({top: topbar({crumb:'所有照片'}), side: sidebar({}), body: grid(fill(12)), status:{left:'12,480 张照片'}, over: dlg})
+  + '<div class="cap">▲ 选择在添加文件夹时一次性询问；预览窗口里点「添加」后才登记为关注文件夹。</div>';
+}
+
+/* ============ s3 两种来源图标 ============ */
+function viewS3(){
+  let left = '<div class="cardframe" style="min-height:0;padding:8px;display:flex;gap:16px">'
+    + '<div style="width:250px;flex:none">'+sidebar({on:'direct'})+'</div>'
+    + '<div style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:10px">'
+    +   '<div style="display:flex;align-items:center;gap:9px;font-size:12px">'
+    +     '<span class="row idx" style="width:auto;background:none;padding:0"><span class="src" style="margin:0">'+I('db')+'</span></span>'
+    +     '<b>读索引</b><span style="color:var(--text-secondary)">—— 数据库圆柱体，用主题 <code>selected</code> 青蓝，暗示「库」</span>'
+    +   '</div>'
+    +   '<div style="display:flex;align-items:center;gap:9px;font-size:12px">'
+    +     '<span class="row direct" style="width:auto;background:none;padding:0"><span class="src" style="margin:0">'+I('disk')+'</span></span>'
+    +     '<b>直接读文件</b><span style="color:var(--text-secondary)">—— 软驱/硬盘轮廓，用 <code>warn</code> 琥珀，暗示「不建库」</span>'
+    +   '</div>'
+    +   '<div class="note-sm" style="margin-top:4px">两种图标都放在名称右侧、计数左侧，14×14，与行内其它图标同粗细（1.6）。悬停出说明文字。深色模式继承同一对比关系，不另画一套颜色。<br><b>这两种图标在 <code>icons.rs</code> 里都还没有变体，需新增</b>（现有只有 <code>Folder</code> / <code>Album</code> / <code>Index</code>）。</div>'
+    + '</div></div>';
+  return legend([
+    ['一屏两态','同一个文件夹分组里，三种来源并排出现：纯文件夹组（无图标）、读索引、直接读文件。用户扫一眼就该知道哪些照片「查得到、离线有 EXIF」，哪些只是「能看」。'],
+    ['位置','图标在名称右侧而不是左侧 —— 左侧留给层级缩进和「是文件夹还是相册」的主图标，右侧是「这个文件夹怎么被读取」的次要属性。'],
+    ['可辨性','不只靠颜色：圆柱 vs 方块轮廓本身就不同，色盲可辨；深浅色都保持 1.6 描边、14px。']
+  ]) + win({
+    top: topbar({crumb:'文件夹', meta:'3 个文件夹 · 1,680 张'}),
+    side: sidebar({on:'direct'}),
+    body: ghead('2026 年 5 月', ' 9 张') + grid(fill(12)) + '<div style="padding:14px 24px"><div class="note-sm" style="background:#F7F8F9;border-radius:8px;padding:9px 12px;line-height:1.7">当前选中的是「旅行素材」—— 一个<b>直接读文件</b>的文件夹。底部状态栏的检索、标签、相册按钮按不可用处理，因为它们依赖索引。</div></div>',
+    status: {left:'380 张照片', idxLabel:'直接读文件'}
+  }) + '<div class="cap">▲ 左栏文件夹分组：Pictures 是纯文件夹（不参与索引模式），2026 春 读索引，旅行素材 / Downloads 直接读文件。</div>'
+  + '<div style="margin-top:16px">'+left+'</div>';
+}
+
+/* ============ s4 查看器顶栏与底栏 ============ */
+function viewS4(){
+  return legend([
+    ['现值','<code>viewer.rs</code>：<code>TOP_H=32</code>（原 44）、<code>STATUS_H=20</code>（原 27）。用户 2026-11-28 的原话是「上下都有一个面板，挡住了照片。把这两个面板的高度减到最小」—— 所以这里不再留标题行、不留两条空带。'],
+    ['控件常驻','<code>chrome_visible = true</code>：V6 起取消「空闲自动隐藏」。鼠标不动时按钮仍在，但不抢注意力（无底色、无边框，默认 60% 不透明）。'],
+    ['缩放簇','一条圆角轨道内「适合 / 100% / − / +」，右侧 11px 读数。不算「当前档是否用户手动缩放」：<code>fit_pending || !user_zoomed</code> 时读数是「适合」，否则是百分比。'],
+    ['底栏','20px 只放：文件名 · 尺寸 · 拍摄时间 · 位置 · 快捷键提示。评分与标签不放这里（M6 移到信息栏，见 s15）。']
+  ]) + win({
+    top: topbar({crumb:'所有照片'}),
+    side: '',
+    body: '',
+    status: {left:'', idxLabel:'索引正常'},
+    over: viewerShell({panel:'', infoOpen:false})
+  }) + '<div class="cap">▲ 查看器整窗：顶 32 / 底 20，主图区拿到几乎全部高度；信息栏关闭时主图居中。</div>';
+}
+
+/* ============ s5 100% 口径 ============ */
+function viewS5(){
+  let cardA = '<div class="cardframe" style="border:1px solid var(--selected);box-shadow:0 0 0 3px rgba(4,133,247,.10)">'
+    + '<div class="bar2"><b>定案 · 真原像素（方案 A）</b><span class="sp"></span><span style="font-size:10.5px;font-weight:600;color:var(--selected)">2026-11-29 已裁决</span></div>'
+    + '<div class="viewer" style="position:relative;height:250px;border-radius:8px;overflow:hidden">'
+    +   '<div class="vtop"><div class="zoomtrack"><div class="z">适合</div><div class="z on">100%</div><div class="read">100%</div></div><div class="sp"></div><div class="name">IMG_1248.jpg</div></div>'
+    +   '<div class="vbody"><div class="vstage"><div class="vimg" style="font-size:11px">按原图像素显示 · 4032×3024 中的一块</div></div></div>'
+    +   '<div class="vfoot"><span>原图像素 1:1</span><span class="sep"></span><span>3840×2160 屏 ≈ 96% 可见</span></div>'
+    + '</div>'
+    + '<div class="note-sm" style="margin-top:8px">超大图（&gt; 64 MP）仍降采样，但读数写「<b>已降采样 61%</b>」，不写 100%。成本：解码与显存峰值上升，需要异步 + 分块。</div></div>';
+  let cardB = '<div class="cardframe">'
+    + '<div class="bar2"><b style="color:var(--text-disabled)">方案 B · 只改文案</b><span class="sp"></span><span style="font-size:10.5px;color:var(--text-disabled)">不采用</span></div>'
+    + '<div class="viewer" style="position:relative;height:250px;border-radius:8px;overflow:hidden">'
+    +   '<div class="vtop"><div class="zoomtrack"><div class="z">适合</div><div class="z on">100%</div><div class="read">实际 39%</div></div><div class="sp"></div><div class="name">IMG_1248.jpg</div></div>'
+    +   '<div class="vbody"><div class="vstage"><div class="vimg" style="font-size:11px">预览纹理 1:1（长边 2560）</div></div></div>'
+    +   '<div class="vfoot"><span>预览 2560 px · 非原图像素</span></div>'
+    + '</div>'
+    + '<div class="note-sm" style="margin-top:8px;color:var(--text-disabled)">读数改成「实际 39%」，底栏常驻「预览 2560 px」。成本几乎为零，但用户拿不到真 1:1 —— <b>已否决</b>，只留作对照说明为什么不选它。</div></div>';
+  return legend([
+    ['要解决什么','docs/21 P0-2：主图会先解满幅再缩到长边 2560，所以「100%」是这张 <b>纹理</b> 的 1:1，不是原图像素。<b>红线是「不得口头说 100%、实际却是降采样」</b>，所以两个方案都能过关，区别只在诚实度和成本。'],
+    ['已定案（2026-11-29）','<b>选 A：真原像素</b>。点「100%」解原图像素、按图块显示。方案 B 不采用，本屏保留它只为对照「为什么不能只改文案」。'],
+    ['图块粒度','<b>1024×1024 分块</b>，只解码视口内 + 一圈预取；单张纹理上限长边 16384 或 &gt; 64 MP 的照片走降采样，读数必须写「已降采样 X%」，绝不写 100%。'],
+    ['要付的代价','解码与显存峰值上升，必须把 <code>jump_to</code> 异步化 + 过期取消（见 s7），否则翻页会更卡；单张预算要写在 <code>TEX_CACHE_CAP</code> 之外，不能挤掉邻张预取。']
+  ]) + '<div class="demo-grid">'+cardA+cardB+'</div>'
+  + '<div class="cap">▲ 同一位置、同一条缩放轨道，只有读数与底栏措辞不同 —— 差别必须一眼可见。</div>';
+}
+
+/* ============ s6 信息栏 EXIF 改读索引 ============ */
+function viewS6(){
+  let panel = '<div class="vpanel">'
+    + '<div class="ph">拍摄<span class="src">读索引</span></div>'
+    + '<div class="kv"><span class="k">相机</span><span class="v">SONY ILCE-7M4</span></div>'
+    + '<div class="kv"><span class="k">镜头</span><span class="v">FE 24-70mm F2.8 GM II</span></div>'
+    + '<div class="kv"><span class="k">曝光</span><span class="v">1/250 s · f/4.0 · ISO 400</span></div>'
+    + '<div class="kv"><span class="k">焦距</span><span class="v">52 mm</span></div>'
+    + '<div class="kv"><span class="k">尺寸</span><span class="v">4032 × 3024 · 12.1 MP</span></div>'
+    + '<div class="kv"><span class="k">拍摄时间</span><span class="v">2026-04-18 14:32:07</span></div>'
+    + '<div class="kv"><span class="k">GPS</span><span class="v dim">— 索引库暂无该字段</span></div>'
+    + '<div class="kv"><span class="k">色彩空间</span><span class="v dim">— 索引库暂无该字段</span></div>'
+    + '<div class="ph">直方图</div>'
+    + '<div class="hist">'+Array.from({length:48},function(_,i){return '<i style="height:'+(18+Math.abs(Math.sin(i/4))*72)+'%"></i>'}).join('')+'</div>'
+    + '<div class="notice">当前显示的是<b>内嵌预览</b>（相机写入的 JPEG 缩略图），全解尚未完成。色彩与锐度可能和原图不同。</div>'
+    + '<div class="ph">评分</div>'
+    + '<div class="vrate">'+[1,2,3,4,5].map(function(i){return svg(P.star,'class="'+(i<=4?'on':'off')+'"')}).join('')+'<span class="lb">4 星</span></div>'
+    + '</div>';
+  return legend([
+    ['改什么','<code>ensure_loaded</code> 现在在 UI 线程同步 <code>probe(&amp;row.abs_path())</code> 读原图 EXIF —— 离线/慢盘会卡。库里其实已存了大半相机字段，<b>改成先读索引</b>，缺的字段才回落到原图，且回落必须异步。'],
+    ['补什么','索引库缺 <code>gps</code> 与 <code>color_space</code> 两列。原型把这两行画成「—索引库暂无该字段」的<b>灰字占位</b>，而不是整行消失 —— 用户能预期「以后会有」，也不会误以为照片没 GPS。'],
+    ['内嵌预览提示','格式实样阶段（docs/21 P0-3）要求界面区分「正在看内嵌预览」和「已全解」。这条提示只在<b>显示的是内嵌预览</b>时出现，全解完成后消失，不做成常驻噪音。'],
+    ['失败','读索引失败 → 显示「元数据读取失败（原因）」+ 重试；不再让整个查看器空着等原图。']
+  ]) + win({
+    top: topbar({crumb:'所有照片'}),
+    side: '',
+    body: '',
+    status:{left:'', idxLabel:'索引正常'},
+    over: viewerShell({panel:panel, infoOpen:true})
+  }) + '<div class="cap">▲ 信息栏固定 328 px（<code>INFO_W</code>，深色 316）—— 2026-11-27 已按原型改回固定宽，不再 25% 自适应。</div>';
+}
+
+/* ============ s7 翻页：预加载与过期取消 ============ */
+function viewS7(){
+  function frame(title, body, tone){
+    return '<div class="cardframe" style="min-height:0"><div class="bar2"><b>'+title+'</b><span class="sp"></span><span style="font-size:10.5px;color:'+tone+'">'+ (tone==='var(--danger)'?'黑帧':'无感') +'</span></div>'+body+'</div>';
+  }
+  let now = frame('现状：jump_to()', '<div class="viewer" style="position:relative;height:210px;border-radius:8px;overflow:hidden">'
+    + '<div class="vtop"><div class="vtbtn">'+I('back')+'</div><div class="sp"></div><div class="name">IMG_1249.jpg</div></div>'
+    + '<div class="vbody"><div class="vstage" style="background:#101010"><div style="width:100%;height:100%;background:#0D0D0D;border-radius:3px;display:flex;align-items:center;justify-content:center;color:#4A4A4A;font-size:11px">黑帧 · 等解码</div></div></div>'
+    + '</div><div class="note-sm">一次清掉 tex / preview / exif / histogram —— 必然黑一帧，并且把上一张也一起丢了。</div>', 'var(--danger)');
+  let after = frame('M6：保留上一张 + 预取前后各 1 张', '<div class="viewer" style="position:relative;height:210px;border-radius:8px;overflow:hidden">'
+    + '<div class="vtop"><div class="vtbtn">'+I('back')+'</div><div class="sp"></div><div class="name">IMG_1249.jpg</div></div>'
+    + '<div class="vbody"><div class="vstage"><div class="vimg" style="font-size:11px">IMG_1249 · 已就绪（预取命中）</div></div></div>'
+    + '</div><div class="note-sm">切到下一张时<b>不销毁</b>当前纹理；新纹理 ready 后再换。过期请求带 <code>requested_id</code> 校验，晚到的解码结果直接丢弃。</div>', 'var(--ok)');
+  let flow = '<div class="cardframe" style="min-height:0"><div class="bar2"><b>时序</b></div>'
+    + '<div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;line-height:1.9;color:#3F3F46;white-space:pre">'
+    + '按 →            requested_id = 13\n'
+    + '  ├─ 命中预取  → 立即换图（0 帧黑）\n'
+    + '  └─ 未命中    → 保留 #12，显示 #13 的 preview\n'
+    + '                 原图解码完成 → ready_id=13 → 换\n'
+    + '预取窗口       [11] [12] [13*] [14] [15]\n'
+    + '过期取消       解码返回时 ready_id≠当前 → 丢弃纹理</div>'
+    + '<div class="note-sm">内存上限沿用 <code>TEX_CACHE_CAP=120</code>；预取只取相邻两张，不做整卷。</div></div>';
+  return legend([
+    ['要解决什么','docs/21 P0-1 + docs/23 §3.1：<code>jump_to()</code> 会一次性清空当前纹理，没有下一张预加载，也没有过期取消 —— 连翻必然黑帧。这一条不写「做了预加载」，而要<b>补可实测的基线与门禁</b>：连续翻 20 张的黑帧数、平均首帧耗时。'],
+    ['手感','方向键 / 空格翻页；滚轮可配置为「翻页」或「缩放」（设置里给一个二选一，默认翻页）。'],
+    ['与前一条的关系','若 s5 选方案 A（真原像素），翻页时原图解码更慢，<b>这一条的预取与保留就更不能省</b>；两条要一起排。']
+  ]) + '<div class="demo-grid">'+now+after+'</div><div style="margin-top:14px">'+flow+'</div>'
+  + '<div class="cap">▲ 验收口径：连续翻 20 张，黑帧数 = 0；单张首帧 P50 &lt; 80 ms、P95 &lt; 200 ms（数值待实测基线定，不在本文档承诺）。</div>';
+}
+
+/* ============ s8 并排比较：同步锁 ============ */
+function viewS8(){
+  let cmp = '<div class="vcmp">'
+    + '<div class="pane"><span class="lbl">A · IMG_1248</span>左图（可缩放平移）</div>'
+    + '<div class="synclock locked" data-tip="缩放/平移已同步 · 点击解锁">'+I('lock')+'</div>'
+    + '<div class="pane"><span class="lbl">B · IMG_1302</span>右图（跟随 A）</div>'
+    + '</div>';
+  let cmpUnlocked = '<div class="vcmp">'
+    + '<div class="pane"><span class="lbl">A · IMG_1248</span>左图</div>'
+    + '<div class="synclock" data-tip="已解锁 · 点击同步">'+I('unlock')+'</div>'
+    + '<div class="pane"><span class="lbl">B · IMG_1302</span>右图（独立适屏）</div>'
+    + '</div>';
+  return legend([
+    ['要解决什么','M5 已有并排比较，但<b>右图永远适屏、不跟随缩放</b>。docs/21 P1：加最小同步版 —— 缩放/平移可同步，也可解锁。'],
+    ['同步锁的位置','放在两张图<b>接缝正中的圆心</b>上，不放进顶栏。理由是：用户是在「比这张图和那张图」时才想起同步，视线在两图之间，不在顶栏。锁上 = 蓝底实心，解锁 = 半透明白，形状也从实心锁变开口锁。'],
+    ['不解锁时的边界','锁定时两图共享 zoom 与 pan，但<b>各自夹到自己的图像边界</b>，不出现对方有内容而自己是空白的情况。'],
+    ['默认态（2026-11-29 已定）','<b>默认锁上</b>。进比较就是为了比，先同步再按需解锁，比「先各自为政再手动同步」少一步。解锁状态在本次查看器会话内保留，不写进偏好。'],
+    ['不做','四图、放大镜继续后置；「同一张的修改前后」是 s12 的 A|A，与这里不是一件事，不合并。']
+  ]) + win({
+    top: topbar({crumb:'所有照片'}),
+    side:'', body:'', status:{left:'', idxLabel:'索引正常'},
+    over: viewerShell({cmp:true, panel:'', infoOpen:false, stage:cmp, hint:'C 退出比较 · 点击圆心锁切换同步'})
+  }) + '<div class="cap">▲ 同步态（默认：锁上）</div>'
+  + '<div style="margin-top:16px;max-width:640px">'
+  + '<div class="cardframe" style="min-height:0"><div class="bar2"><b>解锁态</b><span class="sp"></span><span style="font-size:10.5px;color:var(--text-secondary)">右图回到自身适屏</span></div>'
+  + '<div class="viewer" style="position:relative;height:240px;border-radius:8px;overflow:hidden"><div class="vbody"><div class="vstage" style="padding:10px">'+cmpUnlocked+'</div></div></div></div></div>';
+}
+
+/* ============ s9 编辑台：基本修正 ============ */
+function editorShell(o){
+  o = o || {};
+  let tabs = '<div class="edtabs">'
+    + ['基本修正','微调','特效'].map(function(t,i){
+        return '<div class="t'+(o.tab===i?' on':'')+'">'+t+'</div>';
+      }).join('') + '</div>';
+  let top = '<div class="edtop">'
+    + '<div class="back">'+I('back')+'<span>返回图库</span></div>'
+    + '<span class="title">编辑 · IMG_1248.jpg</span>'
+    + (o.dirty?'<span class="dirty">未保存的修改</span>':'')
+    + '<span class="sp"></span>'
+    + '<div class="histbtn" data-tip="撤销 ⌘Z">'+I('undo')+'</div>'
+    + '<div class="histbtn dis" data-tip="重做 ⌘⇧Z">'+I('redo')+'</div>'
+    + '<div class="histbtn" data-tip="旋转 90°">'+I('rotateR')+'</div>'
+    + '<div class="histbtn" data-tip="水平翻转 ⌘⇧H">'+I('flipH')+'</div>'
+    + '<div class="histbtn" data-tip="垂直翻转 ⌘⇧V">'+I('flipV')+'</div>'
+    + '<button class="btn sm ghost" style="margin-left:6px">复位</button>'
+    + '<button class="btn sm">导出副本…</button>'
+    + '<button class="btn sm pri">保存</button>'
+    + '</div>';
+  let film = '<div class="edfilm"><div class="f"><span class="b">1</span></div><div class="f cur"></div><div class="f"></div><div class="f"></div><span class="sp"></span><span class="cnt">已选 3 张 · 编辑将一起应用</span></div>';
+  return '<div class="editor">'+top+'<div class="edbody">'
+    + '<div class="edpanel">'+tabs+'<div class="edscroll">'+(o.panel||'')+'</div></div>'
+    + '<div class="edstage"><div class="edcanvas">'+(o.stage||'<div class="edphoto">IMG_1248.jpg</div>')+'</div>'+film+'</div>'
+    + '</div></div>';
+}
+function tool(title, body, o){
+  o = o || {};
+  return '<div class="tool'+(o.closed?' closed':'')+'"><div class="th"><div class="tri">'+I('chevD')+'</div><span>'+title+'</span><span class="sp"></span>'+(o.val?'<span class="val">'+o.val+'</span>':'')+'</div><div class="tb">'+body+'</div></div>';
+}
+function sld(label, pct, val){
+  return '<div class="sld"><span style="width:56px;font-size:11px;color:var(--text-secondary);flex:none">'+label+'</span>'
+    + '<span class="track"><i style="width:'+pct+'%"></i><b style="left:'+pct+'%"></b></span>'
+    + '<span class="num">'+val+'</span></div>';
+}
+function viewS9(){
+  let btn = '<div class="tbtnrow">'
+    + '<div class="b">'+I('crop','style="width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7"')+' 剪裁</div>'
+    + '<div class="b">'+I('straighten','style="width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7"')+' 拉直</div>'
+    + '<div class="b">'+I('eye','style="width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7"')+' 红眼</div>'
+    + '</div><div class="tbtnrow">'
+    + '<div class="b">'+I('heal','style="width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7"')+' 修复</div>'
+    + '<div class="b">'+I('text','style="width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7"')+' 文本</div>'
+    + '<div class="b">'+I('wand','style="width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7"')+' 自动</div>'
+    + '</div>';
+  let panel = tool('调整', btn
+      + '<div class="tbtnrow"><div class="b">自动对比度</div><div class="b">自动调色</div></div>'
+      + sld('补光', 58, '+18')
+      + '<div class="note-sm">「手气不错」<b>不在本轮范围</b>（2026-11-27 明确去掉），因此这一组只有自动对比度 / 自动调色 / 补光。</div>', {val:'3 项'})
+    + tool('历史', '<div style="font-size:11px;line-height:1.9;color:var(--text-secondary)">'
+      + '<div>● 补光 +18</div><div>○ 自动调色</div><div style="color:var(--text-disabled)">○ 原图</div></div>'
+      + '<div class="note-sm">每一步都是一条可逆指令，点任意一行直接回到那一步（Picasa 的做法），比只能一步一步撤销好用。</div>', {closed:true});
+  return legend([
+    ['入口','顶栏「编辑」按钮从「下一版开放」toast 变成真入口（<code>⌘E</code> 或查看器里的编辑键）。双击照片仍进查看器，<b>不</b>直接进编辑 —— 与 Picasa 一致。'],
+    ['结构','左侧 300 px 三页：基本修正 / 微调 / 特效，与 Picasa 3 的原版结构对齐；中间画布吃满剩余宽度；底部 72 px 胶片条显示<b>当前多选</b>，因为批量编辑要从这里看出「我在改几张」。'],
+    ['基本修正范围','剪裁、拉直、红眼、修复、文本、自动对比度、自动调色、补光。<b>没有「手气不错」</b>。'],
+    ['保存红线','照片目录零写入、不改原文件。这里「保存」写的是<b>自有可逆指令</b>（进库），要文件时走「导出副本…」。不做 <code>.picasaoriginals</code> 那套挪原图。']
+  ]) + editorShell({tab:0, panel:panel, dirty:true, stage:'<div class="edphoto">IMG_1248.jpg<span style="position:absolute;bottom:10px;right:12px;font-size:10px;color:rgba(255,255,255,.6)">原图 4032×3024 · 预览 2560</span></div>'})
+  + '<div class="cap">▲ 基本修正页：工具以折叠块组织，一次只展开正在用的那组。</div>';
+}
+
+/* ============ s10 微调与特效 ============ */
+function viewS10(){
+  let fine = sld('补光', 62, '+22') + sld('高光', 44, '−16') + sld('阴影', 68, '+28')
+    + sld('色温', 55, '+180 K') + sld('色调', 50, '0')
+    + '<div class="tbtnrow"><div class="b">'+I('eye','style="width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.7"')+' 点选中性色</div></div>'
+    + '<div class="note-sm">中性色吸管：点画面里应为灰/白的位置做白平衡，点完在画面里留一个可拖的小圆点，再点一次可重取。</div>';
+  let fx = '<div class="fxgrid">'
+    + ['锐化','褐色','黑白','暖化','胶片颗粒','着色','饱和度','柔焦','辉光','滤镜黑白','局部黑白','渐变着色']
+      .map(function(n,i){ return '<div class="fx'+(i<2?' on':'')+'"><span class="dot"></span>'+n+'</div>'; }).join('')
+    + '</div><div class="note-sm">12 项可<b>叠加</b>，已应用的项在卡片上打点并可逐项撤销（点回即撤）。这是「主特效页 12 项」的完整清单，3.9 的趣味/相机特效不在其中。</div>';
+  let strong = '<div class="chips">'
+    + ['无','0.5×','1×','1.5×'].map(function(t,i){return '<span class="c'+(i===2?' on':'')+'">'+t+'</span>'}).join('')
+    + '</div>';
+  return legend([
+    ['微调','补光 / 高光 / 阴影 / 色温 + 中性色吸管。滑杆默认值都居中，改动后左侧数值变成实色，回中即算「未修改」。'],
+    ['特效','12 项全部按两列小卡平铺 —— 不用下拉、不用分组，2 秒内能扫完，符合「特效是可堆叠的开关」这一心智。'],
+    ['逐项撤销','Picasa 的做法是特效卡片上带一个点，点掉即撤该特效，而不用一路撤销。原型照此保留。'],
+    ['批量','底部胶片条显示 3 张，特效卡片上的改动会<b>同时</b>应用到选中的每一张；画布只预览第一张，并标注「其余 2 张将在保存时应用」。']
+  ]) + editorShell({tab:1, panel: tool('微调', fine, {val:'5 项'}) + tool('特效 · 12 项', fx, {val:'已用 2'}) + tool('强度', strong, {closed:true}),
+    dirty:true,
+    stage:'<div class="edphoto">IMG_1248.jpg · 已应用 锐化 + 褐色<span style="position:absolute;bottom:10px;right:12px;font-size:10px;color:rgba(255,255,255,.6)">其余 2 张：保存时一起应用</span></div>'
+  }) + '<div class="cap">▲ 微调 + 特效同屏：这里按 Picasa 的三页结构，微调与特效各自一页，不用在页内再分栏。</div>';
+}
+
+/* ============ s11 剪裁与拉直 ============ */
+function viewS11(){
+  let cropStage = '<div class="edphoto" style="background:radial-gradient(circle at 34% 28%,#8FA0B6,#4A5A70 60%,#333E4E)">'
+    + '<div class="cropgrid"><i class="l v1"></i><i class="l v2"></i><i class="l h1"></i><i class="l h2"></i>'
+    + '<span class="hd" style="left:-7px;top:-7px"></span><span class="hd" style="right:-7px;top:-7px"></span>'
+    + '<span class="hd" style="left:-7px;bottom:-7px"></span><span class="hd" style="right:-7px;bottom:-7px"></span>'
+    + '</div></div>';
+  let straightStage = '<div class="edphoto" style="transform:rotate(-2.4deg) scale(1.06)">IMG_1248.jpg<div class="straightgrid"></div></div>';
+  let cropPanel = tool('剪裁', '<div style="font-size:11px;color:var(--text-secondary);margin-bottom:6px">预设比例</div>'
+    + '<div class="chips">'+['自由','4×6','5×7','8×10','16×9','方形'].map(function(t,i){return '<span class="c'+(i===1?' on':'')+'">'+t+'</span>'}).join('')+'</div>'
+    + '<div class="tbtnrow"><div class="b">应用</div><div class="b">重置</div></div>'
+    + '<div class="note-sm">拖角把手改尺寸、拖内部平移画面。4×6 等预设把比例锁死，但仍可平移取景。</div>', {val:'4×6'})
+    + tool('拉直', sld('角度', 48, '−2.4°')
+      + '<div class="tbtnrow"><div class="b">'+I('rotateL','style="width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.7"')+' 左转</div><div class="b">'+I('rotateR','style="width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.7"')+' 右转</div></div>'
+      + '<div class="note-sm">旋转后自动裁掉四角黑边（Picasa 的行为），用户不必手动补裁。</div>', {closed:true})
+    + tool('旋转与翻转', '<div class="tbtnrow"><div class="b">⟳ 90° 左</div><div class="b">⟲ 90° 右</div></div>'
+      + '<div class="tbtnrow"><div class="b">水平翻转</div><div class="b">垂直翻转</div></div>'
+      + '<div class="note-sm">快捷键 <span class="kbd">⌘⇧H</span> / <span class="kbd">⌘⇧V</span>，与官方一致。</div>', {closed:true});
+  return legend([
+    ['剪裁','手动拖拽 + 预设比例（4×6 等），覆盖在图上，九宫格辅助线 + 四角方形把手（14×14 白块）。裁切区域外压暗，但<b>不隐藏</b> —— 用户要能看到被裁掉的是什么。'],
+    ['拉直','网格覆盖层 + 角度滑杆（±15°，0.1° 步进）。旋转后 Picasa 会自动裁掉四角黑边，这里照做，不把手动补裁的负担丢给用户。'],
+    ['旋转与翻转','90° 左/右 + 水平/垂直翻转，都是可逆指令，与剪裁共处一个「几何」组，因为用户心智里它们是一类。']
+  ]) + '<div class="demo-grid">'
+  + '<div class="cardframe" style="min-height:0;padding:8px">'+editorShell({tab:0, panel:cropPanel, stage:cropStage}).replace('<div class="editor"','<div class="editor" style="position:relative;height:470px;border-radius:8px;overflow:hidden"')+'</div>'
+  + '<div class="cardframe" style="min-height:0;padding:8px">'+editorShell({tab:0, panel:cropPanel, stage:straightStage}).replace('<div class="editor"','<div class="editor" style="position:relative;height:470px;border-radius:8px;overflow:hidden"')+'</div>'
+  + '</div><div class="cap">▲ 左：剪裁取景；右：拉直（网格随角度旋转）。</div>';
+}
+
+/* ============ s12 修改前后对比 A|A ============ */
+function viewS12(){
+  let ab = '<div class="abwrap">'
+    + '<div class="abbefore">原图</div>'
+    + '<div class="abafter">已修改</div>'
+    + '<span class="abtag" style="left:10px">修改前</span><span class="abtag" style="right:10px">修改后</span>'
+    + '<div class="abhandle"><span class="g">⇄</span></div>'
+    + '</div>';
+  return legend([
+    ['A|A vs A|B','s8 的同步锁是「两张<b>不同</b>照片并排」；这里是「<b>同一张</b>照片的修改前后」。docs/21 明确两者不是一件事，不合并。'],
+    ['交互','拖动中缝滑块对比，左右各贴一个「修改前 / 修改后」角标。不用分屏按钮、不用弹窗 —— 编辑时按 <code>\\</code>（反斜杠）随时进入，松手回编辑台。'],
+    ['为什么不用两个窗口','用户要判断的是「这点改动值不值」，视线必须落在同一处像素上。两块并排缩小的图做不到这一点，滑块可以。'],
+    ['批量时','多选应用编辑时，这里的「修改前」始终显示<b>当前画布那张</b>，不显示批量中其它张 —— 避免误以为一张对比能代表全部。']
+  ]) + '<div class="cardframe" style="min-height:0;padding:10px">'
+  + '<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">'
+  +   '<div class="back" style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-secondary)">'+I('back','style="width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8"')+'<span>返回编辑</span></div>'
+  +   '<b style="font-size:12.5px">修改前后对比 · IMG_1248.jpg</b><span style="font-size:10.5px;color:var(--text-disabled)">按住 <span class="kbd">\\</span> 或拖中缝</span>'
+  + '</div>'
+  + '<div style="height:420px;border-radius:8px;overflow:hidden;position:relative;background:#1A1A1A">'+ab+'</div></div>'
+  + '<div class="cap">▲ 左「修改前」用原图色，右「修改后」为应用了 锐化 + 褐色 + 补光 的结果；中缝可拖到任意位置。</div>';
+}
+
+/* ============ s13 批量编辑与导出 ============ */
+function viewS13(){
+  let dlg = '<div class="scrim"><div class="dlg" style="min-width:480px">'
+    + '<div class="h">导出 3 张照片</div>'
+    + '<div class="b">'
+    +   '<div style="font-size:11px;font-weight:600;color:var(--text-primary);margin-bottom:6px">尺寸</div>'
+    +   '<div class="chips" style="margin-bottom:12px">'+['原始尺寸','长边 2560','长边 1920','长边 1280','自定义…'].map(function(t,i){return '<span class="c'+(i===1?' on':'')+'">'+t+'</span>'}).join('')+'</div>'
+    +   '<div style="font-size:11px;font-weight:600;color:var(--text-primary);margin-bottom:6px">文字水印</div>'
+    +   '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">'
+    +     '<input style="flex:1;border:1px solid var(--cell-border);border-radius:7px;padding:5px 9px;font:12px inherit;outline:none" value="© 2026 Eason">'
+    +     '<span class="c on" style="border:1px solid var(--selected);border-radius:7px;padding:3px 9px;font-size:11px;color:var(--selected);background:var(--accent-soft)">右下</span>'
+    +   '</div>'
+    +   '<div class="note">导出写入指定目录的新文件，<b>不改原图、不写照片目录</b>。若选择「另存到原文件夹」，会先提示与零写入红线的关系。</div>'
+    + '</div>'
+    + '<div class="f"><button class="btn ghost">取消</button><button class="btn pri">导出</button></div>'
+    + '</div></div>';
+  let panel = tool('批量编辑', '<div style="font-size:11px;color:var(--text-secondary);line-height:1.7">已选 <b>3 张</b>。下面任何改动都会应用到全部选中照片；画布只预览第一张。</div>'
+    + '<div class="tbtnrow"><div class="b">应用到全部</div><div class="b">仅当前</div></div>'
+    + '<div class="note-sm">「仅当前」会把编辑收窄为只改这一张，其余两张退出编辑但仍保持选中。</div>', {val:'3 张'});
+  return legend([
+    ['批量入口','网格里多选 → 顶栏「编辑」或右键「编辑」。编辑台底部胶片条列出本次参与的每一张，带序号角标。'],
+    ['批量语义','默认「应用到全部」。若用户切「仅当前」，胶片条上其它张的角标变为空心，明确表示本次不参与。'],
+    ['导出','可缩放（原始 / 长边 2560 / 1920 / 1280 / 自定义）+ 文字水印（内容 + 位置）。这与编辑的「保存」是两条路：保存写可逆指令，导出写新文件。']
+  ]) + win({
+    top: topbar({crumb:'所有照片', meta:'已选 3 张'}),
+    side: sidebar({}),
+    body: ghead('2026 年 4 月', ' 12 张') + grid(
+      Array.from({length:12},function(_,i){ return cell({g:i, sel:(i<3), file:'IMG_'+(1240+i)+'.jpg'}); }).join('')
+    ),
+    status: {sel:3, left:'', idxLabel:'索引正常'},
+    over: dlg
+  }) + '<div class="cap">▲ 多选后点顶栏「编辑」→ 编辑台；导出走编辑台顶栏「导出副本…」，弹出本对话框。</div>';
+}
+
+/* ============ s14 幻灯片 ============ */
+function viewS14(){
+  let slide = '<div class="slideshow"><div style="width:100%;height:100%;background:radial-gradient(circle at 40% 35%,#3B4A5E,#141A22 70%);position:relative;display:flex;align-items:center;justify-content:center;color:#5A6472;font-size:12px">IMG_1248.jpg · 第 12 / 48 张</div>'
+    + '<div class="hud hudshow">'
+    +   '<div class="b">'+I('back')+'</div><div class="b">'+I('pause')+'</div><div class="b">'+I('chevR')+'</div>'
+    +   '<span class="sp"></span><span>5 秒 / 张</span><span class="sp"></span>'
+    +   '<div class="b">'+I('close')+'</div>'
+    + '</div></div>';
+  return legend([
+    ['目标','docs/21 P1：接通现有「幻灯片」按钮做基础播放。低优先级，不是购买决策项；<b>幻灯加音乐后置</b>。'],
+    ['最小范围','整屏黑底、按拍摄时间顺序、可设每张秒数、空格暂停、←/→ 手动翻、Esc 退出。不做转场特效、不做音乐、不做片头片尾。'],
+    ['HUD','控制条平时隐藏，鼠标移动才出现（这是全片<b>唯一</b>允许自动隐藏控件的地方 —— 查看器已经取消自动隐藏了，播放不一样，用户在看画面）。'],
+    ['入口','顶栏「幻灯片」从「下一版开放」toast 改为真入口；也可从查看器里直接播放当前照片起。']
+  ]) + win({
+    top: topbar({crumb:'所有照片', slideshowLive:true}),
+    side: sidebar({}), body: grid(fill(12)), status:{left:'12,480 张照片'},
+    over: slide
+  }) + '<div class="cap">▲ 播放中：HUD 出现在底部中央，鼠标静止 2 秒后淡出。</div>';
+}
+
+/* ============ s15 评分与旗标 ============ */
+function viewS15(){
+  let panel = '<div class="vpanel">'
+    + '<div class="ph">评分</div>'
+    + '<div class="vrate">'+[1,2,3,4,5].map(function(i){return svg(P.star,'class="'+(i<=4?'on':'off')+'"')}).join('')+'<span class="lb">4 星 · 按 0–5</span></div>'
+    + '<div class="ph">旗标</div>'
+    + '<div style="display:flex;gap:6px">'
+    +   '<span class="vtbtn on" style="height:24px">'+I('flag','style="width:12px;height:12px;fill:currentColor"')+' 已标记</span>'
+    +   '<span class="vtbtn" style="height:24px">清除</span>'
+    + '</div>'
+    + '<div class="notice" style="background:rgba(4,133,247,.14);border-color:rgba(4,133,247,.4)">数据层现在只有 <b>starred: bool</b>（0/1），没有 1–5 评分列。这一屏要先加字段与迁移，再谈界面。</div>'
+    + '<div class="ph">标签</div>'
+    + '<div style="display:flex;gap:5px;flex-wrap:wrap"><span class="vtag">旅行</span><span class="vtag">夜景</span><span class="vtag">RAW</span></div>'
+    + '</div>';
+  let cells = '<div class="grid" style="padding:0 24px 24px">'
+    + cell({g:0, rating:5, file:'A.jpg'}) + cell({g:1, rating:4, file:'B.jpg'}) + cell({g:2, rating:3, file:'C.jpg'})
+    + cell({g:3, rating:1, file:'D.jpg'}) + cell({g:4, flag:true, file:'E.jpg'}) + cell({g:5, sel:true, rating:4, file:'F.jpg'})
+    + '</div>';
+  return legend([
+    ['要解决什么','docs/21 P1：「评分/旗标：市场分级是 P1，若本轮手感和格式已经排满，可放到本里程碑之后的第一项，不要沉太深。」'],
+    ['数据层现状','<code>grid.rs:1593</code> 注释写得很清楚：只有 <code>starred: bool</code>，没有 1–5 评分列。所以这一条目<b>先要加列 + 迁移</b>，界面才有东西可画。原型并列展示是为了让人判断值不值。'],
+    ['网格上的表达','1–5 星用一枚 14 px 的暗底小串（5 颗 8px 星），不用五枚独立图标到处铺；未评分时整块不画（比画五颗空星安静）。旗标用左下角小白旗，与左上选中徽标、右上评分三区分开。'],
+    ['查看器里的表达','放进信息栏（s6 同一位置），不塞回 20 px 底栏 —— 底栏已经只有一行，再加星串会挤掉拍摄时间。'],
+    ['键位','<code>0</code>–<code>5</code> 打分、<code>P</code> 切旗标。注意 <code>Num1</code> 目前是查看器的「100%」，评分键只在<b>网格</b>而非查看器生效，避免撞车。']
+  ]) + win({
+    top: topbar({crumb:'所有照片'}),
+    side: sidebar({on:'all'}),
+    body: ghead('已评分 / 旗标', ' 6 张') + cells,
+    status: {left:'12,480 张照片', idxLabel:'索引正常'},
+    over: viewerShell({panel:panel, infoOpen:true})
+  }) + '<div class="cap">▲ 查看器信息栏里的评分与旗标（上）；网格上的表达（下，见背后一层）。</div>';
+}
+
+/* ============ s18 大包导入：边建边看（P-M43-07） ============ */
+function viewS18(){
+  function pending(label){
+    return '<div class="cell ph" style="position:relative">'
+      + '<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#B4B4BA;font-size:10px">'+label+'</div></div>';
+  }
+  function done(i){
+    return cell({g:i, file:'IMG_'+(1200+i)+'.jpg'});
+  }
+  let body = ghead('2026 春 · 边建边看', '已入库 380 / 1,204')
+    + '<div style="display:flex;align-items:center;gap:8px;margin:8px 24px 10px;font-size:11px;color:var(--text-secondary)">'
+    + '<span class="opt" style="background:#E6F1FE;border-color:#BBD8FB;color:#0B62C4">渐进预览</span>'
+    + '<span>这一屏是新导入的大包：已落库的格子可正常浏览、可打开查看器；灰格是「还没入库」，不是「文件不存在」。</span></div>'
+    + grid(done(0)+done(1)+done(2)+done(3)+done(4)+done(5)
+        + done(6)+done(7)+pending('入库中')+pending('入库中')+pending('入库中')+pending('入库中'));
+  let ready = '<div class="cardframe" style="min-height:0"><div class="bar2"><b>进行中：能做什么 / 不能做什么</b></div>'
+    + '<div style="padding:4px 12px 10px;font-size:11.5px;line-height:1.9;color:var(--text-primary)">'
+    + '<div><b style="color:var(--ok)">可用</b>　浏览已入库格子、打开查看器看大图、缩放平移、退出再进（进度不丢）</div>'
+    + '<div><b style="color:var(--danger)">暂不可用</b>　打标签 / 加相册 / 评分旗标 / 批量编辑 / 导出 —— 悬停给「索引完成后可用」，<b>按钮可见但置灰</b>，不隐藏</div>'
+    + '<div><b style="color:var(--warn)">要评审</b>　进行中能否打标，取决于 v10 是否预留字段；<b>标记守恒</b>是硬约束，宁可先不给打，也不允许入库后标记丢失或重复</div>'
+    + '</div></div>';
+  let partial = '<div class="cardframe" style="min-height:0"><div class="bar2"><b>两种收尾</b><span class="sp"></span><span style="font-size:10.5px;color:var(--text-secondary)">失败不产生半库</span></div>'
+    + '<div style="padding:4px 12px 10px;font-size:11.5px;line-height:1.9">'
+    + '<div><b>① 全部成功</b>　底栏 pill 走到 100% → 回落到「索引正常」，灰格全部出图，能力全部解锁</div>'
+    + '<div><b>② 中途失败</b>　<b>整包回滚</b>：不登记关注文件夹、已入库部分一并撤销、不发布半库；对话框说明「哪些文件读不了」+ 重试</div>'
+    + '<div style="color:var(--text-secondary);margin-top:4px">「部分成功就发布」是待评审的分支：一旦允许，就必须先定「已发布部分」的可见标记与重试语义，否则用户会以为自己在看一个完整库。</div>'
+    + '</div></div>';
+  return legend([
+    ['要解决什么','大包（几千张）走索引时，建库过程长达几分钟到几十分钟，期间网格是空的、用户以为卡死。P-M43-07 的做法是<b>照旧走索引，但允许边建边看</b> —— 已落库的立刻可见，没落库的显示为灰格。'],
+    ['已定（2026-11-29）','<b>进 M6</b>。仍须先过方案评审：索引 v10 字段预留、部分失败是否发布、进行中能否打标、标记守恒、失败不产生半库。界面按「不发布半库 + 进行中不打标」的最保守口径画。'],
+    ['与「不走索引」的区别','这条<b>仍然走索引</b>，只是允许边建边看；s2 的「不走索引直接展示」是该文件夹<b>永不建索引</b>的持续模式。两件事不要合并，也不要互相替代。'],
+    ['灰格不是错','灰格文案写「入库中」，不写「无法读取」。空态、失败、未入库是三件事，文案不能共用（见 s16）。'],
+    ['NO-ETA','底栏只给「已入库 380 / 1,204」与百分比，<b>不给预计剩余时间</b>。']
+  ]) + win({
+    top: topbar({root:'文件夹', crumb:'2026 春', meta:'1,204 张 · 已入库 380', slideshowLive:false, editLive:false}),
+    side: sidebar({on:'spring'}),
+    body: body,
+    status: {left:'', pill:{label:'正在导入 2026 春', pct:32}, idxLabel:'导入中', busy:true}
+  }) + '<div class="cap">▲ 顶栏导入一个大包之后的常态：网格渐进长出，底栏只报「已入库 / 总数」，不给 ETA。</div>'
+  + '<div class="demo-grid" style="margin-top:16px">' + ready + partial + '</div>';
+}
+
+/* ============ s16 全局状态与失败反馈 ============ */
+function viewS16(){
+  function card(t, body, note){
+    return '<div class="cardframe" style="min-height:0"><div class="bar2"><b>'+t+'</b></div>'+body+'<div class="note-sm">'+ (note||'') +'</div></div>';
+  }
+  let toast = card('成功 toast', '<div style="height:150px;background:#F4F4F5;border-radius:8px;position:relative;display:flex;align-items:flex-end;justify-content:center;padding-bottom:16px">'
+    + '<div class="toast show" style="position:static;transform:none"><span class="ck">✓</span>已应用编辑到 3 张照片</div></div>',
+    '底部白圆底浮层，2.5 秒自动消失，不拦截操作。');
+  let fail = card('失败：不脏库', '<div class="scrim" style="position:relative;inset:auto;height:150px;border-radius:8px"><div class="dlg" style="min-width:300px">'
+    + '<div class="h" style="padding:12px 16px 4px;font-size:13px">无法保存编辑</div>'
+    + '<div class="b" style="padding:0 16px 12px;font-size:11.5px">索引库写入失败：磁盘已满。<b>原始照片未被修改</b>，已应用的编辑仍保留在本次会话中，可以重试或导出副本。</div>'
+    + '<div class="f" style="padding:8px 16px 12px"><button class="btn sm ghost">放弃</button><button class="btn sm pri">重试</button></div>'
+    + '</div></div>', '失败必须说清「原文件没事」，并给重试；不能只弹一个红字。');
+  let empty = card('直接读文件文件夹：空态', '<div style="height:150px;background:#fff;border-radius:8px;display:flex"><div class="empty" style="flex:1"><div class="big">这个文件夹里没有照片</div><div style="font-size:11.5px">它被设为「直接读文件」，不会建索引。<br>放入照片后重新进入即可看到。</div></div></div>',
+    '空态要区分「真没照片」和「索引还没建好」，两种文案不能共用。');
+  let busy = card('索引进行中的底栏', '<div style="height:150px;background:#F4F4F5;border-radius:8px;padding:0;display:flex;align-items:center"><div style="width:100%">'
+    + statusbar({left:'', pill:{label:'正在建立索引 2026 春', pct:62}, idxLabel:'索引中'}) + '</div></div>',
+    '进度条 4 px，210 px 宽；只在这一屏出现，完成后回落到「索引正常」。');
+  return legend([
+    ['原则','M4.2 已定的 P4：<b>反馈明确、失败不脏库</b>。M6 新增的编辑与批量操作风险更高：一次批量应用可能改 200 张，失败时不能留下半套状态。'],
+    ['失败语义','编辑失败 → 原文件不动、编辑留在会话里、可重试或导出。导入失败 → 不登记关注文件夹、不留半库。这条与索引 v10 的「部分失败是否发布」是同一族问题，口径要一致。'],
+    ['禁用而不是隐藏','幻灯片/编辑在未接通时是可见但禁用（悬停说明），这条 M5 已定，M6 接通后改为可用，但<b>不可用时仍然可见</b>的规矩不变。']
+  ]) + '<div class="demo-grid">'+toast+fail+empty+busy+'</div>';
+}
+
+/* ============ s17 追溯矩阵 ============ */
+function viewS17(){
+  function tr(a,b,c,d,e){
+    return '<tr><td>'+a+'</td><td>'+b+'</td><td><code>'+c+'</code></td><td>'+d+'</td><td>'+e+'</td></tr>';
+  }
+  let rows = [
+    tr('P0-4 左栏折叠','s1','data-screen="s1"','组头可折叠、重启保留','M6-UI-01'),
+    tr('导入来源模式','s2','data-screen="s2"','二选一、默认先索引','M6-UI-02'),
+    tr('两种来源图标','s3','data-screen="s3"','深浅色可辨、悬停说明','M6-UI-03'),
+    tr('查看器上下栏','s4','data-screen="s4"','TOP_H 32 / STATUS_H 20','M6-UI-04'),
+    tr('真 100% 口径','s5','data-screen="s5"','读数不撒谎','M6-UI-05'),
+    tr('EXIF 改读索引','s6','data-screen="s6"','离线可显示、缺失有占位','M6-UI-06'),
+    tr('翻页无黑帧','s7','data-screen="s7"','连翻 20 张 0 黑帧','M6-UI-07'),
+    tr('比较同步锁','s8','data-screen="s8"','可同步可解锁','M6-UI-08'),
+    tr('编辑台基本修正','s9','data-screen="s9"','无「手气不错」','M6-UI-09'),
+    tr('微调与 12 项特效','s10','data-screen="s10"','可叠加、可逐项撤','M6-UI-10'),
+    tr('剪裁拉直','s11','data-screen="s11"','预设比例、自动去黑边','M6-UI-11'),
+    tr('修改前后对比','s12','data-screen="s12"','与 A|B 不混用','M6-UI-12'),
+    tr('批量与导出','s13','data-screen="s13"','批量作用域可见、导出不改原图','M6-UI-13'),
+    tr('幻灯片播放','s14','data-screen="s14"','基础播放，无音乐','M6-UI-14'),
+    tr('评分与旗标','s15','data-screen="s15"','需先加数据列','M6-UI-15'),
+    tr('状态与失败','s16','data-screen="s16"','失败不脏库','M6-UI-16'),
+    tr('大包渐进预览','s18','data-screen="s18"','边建边看、失败不发布半库','M6-UI-17'),
+    tr('—','s17','data-screen="s17"','本表','—')
+  ].join('');
+  return legend([
+    ['用法','每一屏都是运行时按 <code>VIEWS</code> 注入的 <code>&lt;section class="screen" data-screen="sN"&gt;</code>；文档 §3（S1–S16 线框）与 §5（S17 本表）和这里一一对应。验收时按 <code>M6-UI-xx</code> 对屏、对状态表，不靠口头。'],
+    ['AC 不在本文','本档只给界面与交互；<b>验收标准全文在上游需求档</b>（docs/21 与后续 M6-AC）。这一列只是锚点。'],
+    ['未覆盖','HEIC/RAW 实样与许可（docs/21 P0-3）没有独立屏 —— 它的界面表现就是 s6 的「内嵌预览 / 已全解」两态，因此不单开一屏。']
+  ]) + '<div class="cardframe" style="min-height:0;padding:14px">'
+  + '<table class="pt"><tr><th style="width:180px">需求</th><th style="width:70px">屏</th><th style="width:150px">data-screen</th><th>主要验收点</th><th style="width:110px">锚点</th></tr>'
+  + rows + '</table>'
+  + '<div class="note-sm" style="margin-top:10px">NO-ETA：本文不给工期。锁死常量：<code>TOP_H</code> / <code>STATUS_H</code> / <code>INFO_W</code> / <code>SIDEBAR_REF_W</code> 等一律引用实现现值，不在这里另立数字。</div>'
+  + '</div>';
+}
+
+/* ============ legend 组装 ============ */
+function legend(rows){
+  return '<div class="legend">' + rows.map(function(r){
+    return '<div class="row"><span class="k">'+r[0]+'</span><div>'+r[1]+'</div></div>';
+  }).join('') + '</div>';
+}
+
+/* ============ 左栏可见滚动条：溢出才显示，滚动时滑块跟随 ============ */
+function initSidebarScrollbars(){
+  document.querySelectorAll('.side-wrap').forEach(function(wrap){
+    var sc = wrap.querySelector('.side-scroll');
+    var bar = wrap.querySelector('.side-scrollbar');
+    var thumb = bar.querySelector('.thumb');
+    function update(){
+      var max = sc.scrollHeight - sc.clientHeight;
+      if(max <= 1){ bar.classList.remove('on'); return; }
+      bar.classList.add('on');
+      var trackH = bar.clientHeight;
+      var thumbH = Math.max(24, trackH * sc.clientHeight / sc.scrollHeight);
+      thumb.style.height = thumbH + 'px';
+      var top = (trackH - thumbH) * (sc.scrollTop / max);
+      thumb.style.top = top + 'px';
+    }
+    sc.addEventListener('scroll', update);
+    // 切屏后 .screen 由 display:none → block 才有真实高度，延迟两帧再量
+    setTimeout(update, 0);
+    setTimeout(update, 120);
+    window.addEventListener('resize', update);
+  });
+}
+
+/* ============ 屏注册与外壳逻辑 ============ */
+const VIEWS = {
+  s1: ['左栏：时间与标签折叠','「时间」独立组头 + 标签组头接入折叠，状态写 prefs 持久化','P0-4 · M6-UI-01', viewS1],
+  s2: ['导入文件夹：来源模式','「先索引」/「不走索引直接展示」二选一，默认先索引','P0 · M6-UI-02', viewS2],
+  s3: ['左栏：两种来源图标','读索引 / 直接读文件 用两种轮廓 + 两种语义色区分','P0 · M6-UI-03', viewS3],
+  s4: ['查看器：顶栏与底栏压缩','TOP_H 32 / STATUS_H 20，控件常驻不自动隐藏','P0 · M6-UI-04', viewS4],
+  s5: ['查看器：100% 口径','真原像素 与 只改文案 两个方案并排对照','P0-2 · M6-UI-05', viewS5],
+  s6: ['信息栏：EXIF 改读索引','离线可显示；缺失字段灰字占位；内嵌预览提示','P0-3 · M6-UI-06', viewS6],
+  s7: ['翻页：预加载与过期取消','保留上一张、预取邻张、丢弃过期解码','P0-1 · M6-UI-07', viewS7],
+  s8: ['并排比较：同步锁','接缝圆心一枚锁，锁上同步、解锁各自适屏','P1 · M6-UI-08', viewS8],
+  s9: ['编辑台：基本修正','三页结构；剪裁/拉直/红眼/修复/文本/自动/补光','P1 · M6-UI-09', viewS9],
+  s10:['编辑台：微调与特效','5 项微调 + 12 项特效，可叠加可逐项撤','P1 · M6-UI-10', viewS10],
+  s11:['编辑台：剪裁与拉直','预设比例、九宫格、角度滑杆、自动去黑边','P1 · M6-UI-11', viewS11],
+  s12:['编辑台：修改前后对比','同一张的 A|A 滑块，与并排比较不混用','P1 · M6-UI-12', viewS12],
+  s13:['批量编辑与导出','多选一起应用；导出可缩放 + 文字水印','P1 · M6-UI-13', viewS13],
+  s14:['幻灯片基础播放','黑底整屏、可设秒数、HUD 自动隐藏','P1 · M6-UI-14', viewS14],
+  s15:['评分与旗标','1–5 星 + 旗标；先加数据列再谈界面','P1 · M6-UI-15', viewS15],
+  s18:['大包导入：边建边看','仍走索引，但允许已落库的立刻浏览；灰格写「入库中」','P1 · M6-UI-17', viewS18],
+  s16:['全局状态与失败反馈','失败不脏库；空态分两种；进度可见','— · M6-UI-16', viewS16],
+  s17:['追溯矩阵','需求 → 屏 → data-screen → 验收点','— · M6-UI-17', viewS17]
+};
+
+const canvas = document.getElementById('canvas');
+Object.keys(VIEWS).forEach(function(id){
+  const v = VIEWS[id];
+  const el = document.createElement('section');
+  el.className = 'screen';
+  el.dataset.screen = id;
+  el.dataset.title = v[0];
+  el.dataset.desc = v[1];
+  el.dataset.anchor = v[2];
+  el.id = 'w-' + id;
+  canvas.appendChild(el);
+  el.innerHTML = v[3]();
+});
+
+const btns = Array.from(document.querySelectorAll('.nav button'));
+const titleEl = document.getElementById('stageTitle');
+const descEl = document.getElementById('stageDesc');
+const anchorEl = document.getElementById('stageAnchor');
+
+function show(id){
+  document.querySelectorAll('.screen').forEach(function(s){
+    s.classList.toggle('active', s.dataset.screen === id);
+  });
+  btns.forEach(function(b){ b.classList.toggle('active', b.dataset.go === id); });
+  const v = VIEWS[id];
+  if(v){
+    titleEl.textContent = v[0];
+    descEl.textContent = v[1];
+    anchorEl.textContent = v[2];
+  }
+  canvas.scrollTop = 0;
+  initSidebarScrollbars();
+  history.replaceState(null, '', '#' + id);
+}
+
+btns.forEach(function(b){ b.addEventListener('click', function(){ show(b.dataset.go); }); });
+
+document.addEventListener('keydown', function(e){
+  if(e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  const ids = Object.keys(VIEWS);
+  const cur = (location.hash || '#s1').slice(1);
+  let i = ids.indexOf(cur);
+  if(i < 0) i = 0;
+  if(e.key === 'ArrowDown' || e.key === 'ArrowRight'){ e.preventDefault(); show(ids[(i+1) % ids.length]); }
+  if(e.key === 'ArrowUp' || e.key === 'ArrowLeft'){ e.preventDefault(); show(ids[(i-1+ids.length) % ids.length]); }
+});
+
+function fit(){
+  const first = document.querySelector('.screen');
+  if(!first) return;
+  const avail = canvas.clientWidth - 40;
+  const need = 1320;
+  const z = Math.min(1, avail / need);
+  canvas.style.setProperty('--fit', z);
+}
+
+window.addEventListener('resize', fit);
+fit();
+show((location.hash || '#s1').slice(1));
+window.addEventListener('hashchange', function(){ show((location.hash || '#s1').slice(1)); });
+</script>
+</body>
+</html>

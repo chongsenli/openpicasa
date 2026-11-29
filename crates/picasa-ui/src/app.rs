@@ -154,6 +154,11 @@ pub struct OpenPicasaApp {
     more_menu_frame: u64,
     /// M5-IA-04：设置页（入口壳）是否打开。会话级状态，不进偏好。
     settings_open: bool,
+    /// M6 P0：选完目录后、登记 root 前弹的「先索引 / 不走索引直接展示」二选一。
+    /// `None` = 没在问；`Some(path)` = 等用户选模式。默认「先索引」。
+    add_folder_choice: Option<PathBuf>,
+    /// 对话框里的选择：true = 先索引（默认），false = 直接读文件。
+    add_folder_direct: bool,
     /// 左栏是否显示（顶栏侧栏开关；不进偏好——会话级）
     sidebar_visible: bool,
     /// 方格模式是否显示文件名（§7.4，默认开；会话级可选项）
@@ -169,6 +174,8 @@ pub struct OpenPicasaApp {
     view_header_key: Option<(String, usize, usize, i64, i64, Option<i64>)>,
     tray_expanded: bool,
     favorites_collapsed: bool,
+    /// M6 P0-4：年份列表独立组的折叠状态（重启保留）
+    timeline_collapsed: bool,
     folders_collapsed: bool,
     /// M4：标签 / 相册分组折叠状态（会话级）
     tags_collapsed: bool,
@@ -400,6 +407,8 @@ impl OpenPicasaApp {
         let zoom_setting = load_zoom_setting(&lib);
         // 主题必须与刚应用的样式一致，否则 `sync_theme` 会在第一帧重建一次字体。
         let start_appearance = lib.prefs.appearance;
+        // M6 P0-4：组折叠状态在 `lib` 移进结构体前读出（哨兵键，重启保留）。
+        let timeline_collapsed = lib.section_collapsed("timeline");
         // IDX-22 ⑧：后台计数线程自己开连接，所以只要路径，不要 `Db`（它非 Send）。
         let db_file = paths.db_file();
 
@@ -432,6 +441,8 @@ impl OpenPicasaApp {
             more_menu_pos: Pos2::ZERO,
             more_menu_frame: u64::MAX,
             settings_open: false,
+            add_folder_choice: None,
+            add_folder_direct: false,
             filter_menu_open: false,
             filter_menu_frame: u64::MAX,
             filter_menu_pos: Pos2::ZERO,
@@ -449,6 +460,7 @@ impl OpenPicasaApp {
             view_header_key: None,
             tray_expanded: false,
             favorites_collapsed: false,
+            timeline_collapsed,
             folders_collapsed: false,
             sidebar_import_groups: Vec::new(),
             imported_collapsed: false,
@@ -3029,6 +3041,8 @@ impl OpenPicasaApp {
                 .resizable(true)
                 .frame(egui::Frame::new().fill(theme.sidebar_bg))
                 .show(ui, |ui| {
+                    // M6：先算直读根（它自己会拿 db 锁），再拿 sctx 的 db 锁，避免重入。
+                    let direct_roots = self.direct_roots();
                     let db_arc = self.lib.db.clone();
                     let db = db_arc.lock().expect("db 锁");
                     let mut sctx = SidebarCtx {
@@ -3039,6 +3053,7 @@ impl OpenPicasaApp {
                         tray_rows: &self.tray_rows,
                         tray_expanded: self.tray_expanded,
                         favorites_collapsed: self.favorites_collapsed,
+                        timeline_collapsed: self.timeline_collapsed,
                         folders_collapsed: self.folders_collapsed,
                         tags_collapsed: self.tags_collapsed,
                         albums_collapsed: self.albums_collapsed,
@@ -3056,6 +3071,7 @@ impl OpenPicasaApp {
                             && !self.lib.filter.as_ref().is_some_and(|f| f.starred_only),
                         import_groups: &self.sidebar_import_groups,
                         imported_collapsed: self.imported_collapsed,
+                        direct_roots,
                         has_focus: ctx.memory(|m| m.focused()).is_none(),
                         snapshot: &snap,
                     };
@@ -3313,6 +3329,22 @@ impl OpenPicasaApp {
 
     fn apply_sidebar_action(&mut self, action: SidebarAction, ctx: &egui::Context) {
         match action {
+            SidebarAction::OpenFolder { path, id } => {
+                // M6 P0：若该路径属于某个「直接读文件」根，进入 FS 直读模式；
+                // 否则回到索引路径的文件夹视图。
+                let direct = self.find_direct_root_for(&path);
+                if let Some(root) = direct {
+                    if let Err(e) = self.lib.enter_direct_root(std::path::Path::new(&root)) {
+                        tracing::warn!(error = %e, "进入直接读文件模式失败");
+                    }
+                    self.lib.toast = Some(("这个文件夹直接读文件，不走索引".into(), 2.5));
+                } else if let Err(e) = self.lib.set_view(View::Folder(id)) {
+                    tracing::warn!(error = %e, "切换视图失败");
+                }
+                self.sidebar_groups_dirty = true;
+                self.restore_scroll = Some(0.0);
+                self.viewer = None;
+            }
             SidebarAction::ShowView(view) => {
                 if let Err(e) = self.lib.set_view(view) {
                     tracing::warn!(error = %e, "切换视图失败");
@@ -3357,6 +3389,9 @@ impl OpenPicasaApp {
                 // 永远不成立，导致点「图库」分组头实际折叠了文件夹组。
                 if title == "图库" {
                     self.favorites_collapsed = !self.favorites_collapsed;
+                } else if title == "时间" {
+                    // M6 P0-4：年份组折叠写偏好，重启保留（哨兵键，不扩字段）。
+                    self.timeline_collapsed = self.lib.toggle_section_collapsed("timeline");
                 } else if title == "文件夹" {
                     self.folders_collapsed = !self.folders_collapsed;
                 } else if title == "导入的索引" {
@@ -3368,7 +3403,8 @@ impl OpenPicasaApp {
             // ---- M4：标签 / 相册分组 ----
             SidebarAction::ToggleSectionM4(title) => {
                 if title == "标签" {
-                    self.tags_collapsed = !self.tags_collapsed;
+                    // M6 P0-4：标签组折叠写偏好，重启保留（此前是会话级）。
+                    self.tags_collapsed = self.lib.toggle_section_collapsed("tags");
                 } else if title == "相册" {
                     self.albums_collapsed = !self.albums_collapsed;
                 }
@@ -3875,6 +3911,80 @@ impl OpenPicasaApp {
 
         // M4.1 `M41-UI-05`：照片右键菜单已退役（收藏/说明/标签全部收进工具栏四按钮）。
         // 右键改为「单选该张」，不弹任何菜单；`folder_ctx` 的打开帧豁免机制保留。
+
+        // M6 P0：添加文件夹二选一（先索引 / 不走索引直接展示）。
+        // 选完目录才弹，默认「先索引」；取消则不登记、不建索引。
+        if let Some(dir) = self.add_folder_choice.clone() {
+            let mut open = true;
+            let mut commit = false;
+            let mut cancel = false;
+            egui::Window::new("添加文件夹")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(440.0);
+                    ui.label(
+                        egui::RichText::new(dir.display().to_string())
+                            .size(12.0)
+                            .color(theme.text_primary),
+                    );
+                    ui.separator();
+                    ui.label(egui::RichText::new("这个文件夹怎么浏览？").strong());
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        let r1 = ui.radio(
+                            !self.add_folder_direct,
+                            "先索引，再浏览　（默认）",
+                        );
+                        if r1.clicked() {
+                            self.add_folder_direct = false;
+                        }
+                        ui.label(
+                            egui::RichText::new(
+                                "建立或更新索引后按索引浏览，可检索、可离线看 EXIF、可打标签加相册。",
+                            )
+                            .size(11.0)
+                            .color(theme.text_secondary),
+                        );
+                        let r2 = ui.radio(
+                            self.add_folder_direct,
+                            "不走索引，直接读文件",
+                        );
+                        if r2.clicked() {
+                            self.add_folder_direct = true;
+                        }
+                        ui.label(
+                            egui::RichText::new(
+                                "立刻按文件系统列出并显示，不建索引，浏览也不走索引库。这是该文件夹的持续模式；检索、离线 EXIF、标记/相册默认不承诺。",
+                            )
+                            .size(11.0)
+                            .color(theme.text_secondary),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new("此选择只对新添加的文件夹生效；已有文件夹不改模式。")
+                            .size(10.5)
+                            .color(theme.text_disabled),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                        if ui.button("添加").clicked() {
+                            commit = true;
+                        }
+                    });
+                });
+            if cancel || !open {
+                self.add_folder_choice = None;
+            } else if commit {
+                self.commit_add_folder();
+            }
+        }
 
         // M4.1 `M41-UI-01`：说明窗口（多选版）。`caption_editor = Some(-1)` 表示
         // 作用于整个 `lib.selection`；`Some(id)` 保留单张语义（兼容既有调用）。
@@ -5181,6 +5291,46 @@ impl OpenPicasaApp {
             self.lib.toast = Some((why, 5.0));
             return;
         }
+        // M6 P0：可读的新目录先问「怎么浏览」，不在这里直接登记。
+        // 默认「先索引」，与今天行为一致；用户选「直接读文件」则该 root 持续走 FS。
+        self.add_folder_direct = false;
+        self.add_folder_choice = Some(dir);
+    }
+
+    /// 当前所有「直接读文件」根（从 settings 的 `m6_direct_root:*` 键读回）。
+    fn direct_roots(&self) -> Vec<String> {
+        let Ok(db) = self.lib.db() else { return Vec::new() };
+        self.lib
+            .root_paths()
+            .into_iter()
+            .filter(|r| {
+                let key = format!("m6_direct_root:{}", picasa_core::paths::canonical_string(r));
+                db.setting_bool(&key, false).unwrap_or(false)
+            })
+            .map(|r| picasa_core::paths::canonical_string(&r))
+            .collect()
+    }
+
+    /// 某个文件夹路径是否落在「直接读文件」根下；是则返回该根的规范路径。
+    fn find_direct_root_for(&self, path: &str) -> Option<String> {
+        let roots = self.lib.root_paths();
+        let db = self.lib.db().ok()?;
+        for r in roots {
+            let rs = picasa_core::paths::canonical_string(&r);
+            if path == rs || path.starts_with(&(rs.clone() + "/")) {
+                let key = format!("m6_direct_root:{rs}");
+                if db.setting_bool(&key, false).unwrap_or(false) {
+                    return Some(rs);
+                }
+            }
+        }
+        None
+    }
+
+    /// `add_folder_choice` 对话框确认后真正登记 root（先索引 / 直接读文件二选一）。
+    fn commit_add_folder(&mut self) {
+        let Some(dir) = self.add_folder_choice.take() else { return };
+        let direct = self.add_folder_direct;
         let wanted = picasa_core::paths::canonical_string(&dir);
         let existing: Vec<String> = self
             .lib
@@ -5203,6 +5353,14 @@ impl OpenPicasaApp {
             tracing::warn!(error = %e, "刷新目录树失败");
             self.lib.toast = Some(("无法读取该目录".into(), 4.0));
         }
+        if direct {
+            // M6：直接读文件模式——登记 root 但不扫描，浏览改走文件系统。
+            // 用 settings 标记持久化（与 m43_import_hidden_* 同范式，不迁 schema）。
+            if let Ok(db) = self.lib.db() {
+                let _ = db.set_setting_raw(&format!("m6_direct_root:{}", wanted), Some("1"));
+            }
+            tracing::info!(dir = %wanted, "新根以「直接读文件」模式登记（不建索引）");
+        }
         // 父子重叠不会让照片重复计数（同一文件只有一行），但树里会同批照片出现两次。
         // 明确说出来，避免用户之后误以为「移除一个根为什么另一个也少了照片」。
         if let picasa_core::RootIntake::ParentOf(covered) = &intake {
@@ -5223,7 +5381,9 @@ impl OpenPicasaApp {
         }
         // 新关注文件夹 = **新批次**，且只索引它（不重扫已有文件夹）：
         // 重扫全部会让已完成的任务重新排队，进度条凭空回到 0（`04` §1.2.1）。
-        self.index.enqueue_scan(&[dir]);
+        if !direct {
+            self.index.enqueue_scan(&[dir]);
+        }
     }
     /// 分页补齐：一帧一页（C1）。
     ///
