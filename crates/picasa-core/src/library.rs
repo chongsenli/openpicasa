@@ -603,16 +603,9 @@ impl Library {
     pub fn reload_photos(&mut self) -> Result<()> {
         // M6 P0：直接读文件模式——完全绕开索引库，从文件系统合成 PhotoRow。
         // 依赖索引的能力（搜索 / EXIF / 标记 / 相册）在这条路径上自然不可用。
-        if let Some(root) = self.direct_root.clone() {
-            let rows = crate::direct::list_direct_photos(Path::new(&root), self.sort)
-                .unwrap_or_default();
-            let total = rows.len();
-            self.photos = rows;
-            self.photos_total = total;
-            self.photos_complete = true;
-            self.photos_rev = self.photos_rev.wrapping_add(1);
-            self.selection.clear();
-            self.current = None;
+        if self.direct_root.is_some() {
+            // M6：直读扫描在后台线程（见 App 的 direct_rx），UI 线程绝不 read_dir。
+            // 这里保留现有列表，不做任何 IO；结果到达时由 App 调 set_direct_photos。
             return Ok(());
         }
         // 搜索范围切换（用户功能 #10）：「当前文件夹」用视图 scope，「全部图库」传 None。
@@ -838,6 +831,16 @@ impl Library {
         self.anchor = None;
         self.current = None;
         self.reload_photos()
+    }
+
+    /// 后台直读扫描完成：把照片列表换成结果（UI 线程调用）。
+    pub fn set_direct_photos(&mut self, rows: Vec<PhotoRow>) {
+        self.photos_total = rows.len();
+        self.photos = rows;
+        self.photos_complete = true;
+        self.photos_rev = self.photos_rev.wrapping_add(1);
+        self.selection.clear();
+        self.current = None;
     }
 
     /// 退出直读模式，回到索引图库（`view` 不变）。

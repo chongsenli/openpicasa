@@ -74,8 +74,18 @@ impl DirectSource {
 /// **不做内容嗅探**，只读元数据（`fs::metadata` → mtime / size）；宽高留 `None`
 /// 由 `ThumbService` 解码时回填（与云端占位文件的处理一致）。
 pub fn list_direct_photos(root: &Path, sort: SortSpec) -> std::io::Result<Vec<PhotoRow>> {
+    list_direct_photos_cancellable(root, sort, || false)
+}
+
+/// 可取消版：`cancel()` 返回 true 时尽早停止（每 256 个条目检查一次）。
+/// 用于 UI 切根 / 重复点击时让旧扫描线程立刻让路，不堆 IO。
+pub fn list_direct_photos_cancellable(
+    root: &Path,
+    sort: SortSpec,
+    cancel: impl Fn() -> bool,
+) -> std::io::Result<Vec<PhotoRow>> {
     let mut files = Vec::new();
-    collect_images(root, root, &mut files)?;
+    collect_images(root, root, &mut files, &cancel)?;
 
     // 排序：与索引路径同一口径（taken_at / name / mtime），直读没有 EXIF，
     // eff_taken_at 就用 mtime 秒，所以三种排序在直读里表现一致——这不 surprises
@@ -125,17 +135,28 @@ pub fn list_direct_photos(root: &Path, sort: SortSpec) -> std::io::Result<Vec<Ph
     Ok(rows)
 }
 
-fn collect_images(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, fs::Metadata)>) -> std::io::Result<()> {
+fn collect_images(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(PathBuf, fs::Metadata)>,
+    cancel: &impl Fn() -> bool,
+) -> std::io::Result<()> {
+    if cancel() {
+        return Ok(());
+    }
     let rd = match fs::read_dir(dir) {
         Ok(rd) => rd,
         // 子目录读不了（权限 / 离线卷）时跳过整个子树，不让一个坏目录毁掉整批。
         Err(_) => return Ok(()),
     };
-    for entry in rd.flatten() {
+    for (i, entry) in rd.flatten().enumerate() {
+        if i % 256 == 0 && cancel() {
+            return Ok(());
+        }
         let path = entry.path();
         let Ok(ft) = entry.file_type() else { continue };
         if ft.is_dir() {
-            collect_images(root, &path, out)?;
+            collect_images(root, &path, out, cancel)?;
         } else if ft.is_file() && is_image_file(&path)
             && let Ok(meta) = entry.metadata()
         {
@@ -183,8 +204,10 @@ mod integration_tests {
     use super::*;
     use std::fs;
 
-    fn fixture_dir() -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("m6-direct-{}", std::process::id()));
+    fn fixture_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir()
+            .join(format!("m6-direct-{}", std::process::id()))
+            .join(name);
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join("sub")).unwrap();
         // 真文件头（JPEG SOI）；直读不 sniff 内容，只读扩展名 + 元数据。
@@ -197,7 +220,7 @@ mod integration_tests {
 
     #[test]
     fn lists_images_recursively_with_negative_ids_and_no_txt() {
-        let d = fixture_dir();
+        let d = fixture_dir("recursive");
         let rows = list_direct_photos(&d, SortSpec::default()).unwrap();
         assert_eq!(rows.len(), 3, "只收图片，不收 notes.txt");
         let names: Vec<_> = rows.iter().map(|r| r.name.clone()).collect();
@@ -215,7 +238,7 @@ mod integration_tests {
 
     #[test]
     fn name_sort_is_alphabetical() {
-        let d = fixture_dir();
+        let d = fixture_dir("name-sort");
         let mut sort = SortSpec::default();
         sort.key = picasa_db::SortKey::Name;
         sort.descending = false;

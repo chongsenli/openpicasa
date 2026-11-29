@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,12 @@ pub struct OpenPicasaApp {
     paths: AppPaths,
     theme: Theme,
 
+    /// M6 直读：后台列目录的返回通道（避免 UI 线程 read_dir 卡死）。
+    direct_rx: Option<Receiver<Vec<picasa_db::PhotoRow>>>,
+    /// 当前正在后台列的根（防止过期结果覆盖新视图）。
+    direct_pending_root: Option<String>,
+    /// 旧扫描的取消标记：新扫描开始时置 true，让旧线程尽早停手。
+    direct_cancel: Option<Arc<AtomicBool>>,
     cache: TextureCache,
     /// 栅格布局缓存（C1）：photos 不变时布局一次都不重算
     grid_layout: grid::GridCache,
@@ -443,6 +450,9 @@ impl OpenPicasaApp {
             settings_open: false,
             add_folder_choice: None,
             add_folder_direct: false,
+            direct_rx: None,
+            direct_pending_root: None,
+            direct_cancel: None,
             filter_menu_open: false,
             filter_menu_frame: u64::MAX,
             filter_menu_pos: Pos2::ZERO,
@@ -2300,6 +2310,24 @@ impl OpenPicasaApp {
 
     /// 事件泵：后台线程 → UI 状态。**每帧先跑它**，后面所有绘制都基于最新状态。
     fn pump_events(&mut self, ctx: &egui::Context) {
+        // M6 直读：后台列目录完成 → 一次性换列表。用 root 标记过滤过期结果。
+        if let Some(rx) = self.direct_rx.as_ref() {
+            if let Ok(rows) = rx.try_recv() {
+                let pending = self.direct_pending_root.clone();
+                if self.lib.direct_root_path() == pending.as_deref() {
+                    let n = rows.len();
+                    self.lib.set_direct_photos(rows);
+                    self.refresh_view_header();
+                    ctx.request_repaint();
+                    tracing::info!(photos = n, "直读结果已上屏");
+                } else {
+                    tracing::debug!(?pending, "丢弃过期的直读结果");
+                }
+                self.direct_rx = None;
+                self.direct_pending_root = None;
+                self.direct_cancel = None;
+            }
+        }
         let mut need_reload = false;
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
@@ -5313,6 +5341,7 @@ impl OpenPicasaApp {
 
     /// 进入某个根的直读浏览：载入文件系统照片列表 + 收起查看器 + 重置滚动。
     fn enter_direct_for_root(&mut self, root: &std::path::Path) {
+        let canonical = picasa_core::paths::canonical_string(root);
         if let Err(e) = self.lib.enter_direct_root(root) {
             tracing::warn!(error = %e, "进入直接读文件模式失败");
             self.lib.toast = Some(("无法读取该文件夹".into(), 4.0));
@@ -5321,7 +5350,43 @@ impl OpenPicasaApp {
         self.sidebar_groups_dirty = true;
         self.restore_scroll = Some(0.0);
         self.viewer = None;
-        tracing::info!(root = %root.display(), photos = self.lib.photos.len(), "直读浏览已载入");
+        // 先清空旧列表（否则用户会看到上一个文件夹的照片），再让 UI 画「载入中」。
+        self.lib.photos.clear();
+        self.lib.photos_total = 0;
+        self.lib.photos_complete = true;
+        self.lib.photos_rev = self.lib.photos_rev.wrapping_add(1);
+        // 真正耗时的 read_dir + metadata 丢到后台线程；UI 每帧在 pump_events 收结果。
+        // 同一根重复点（或切换根）直接丢弃旧结果：旧 rx 被 drop，后台 send 失败即止，
+        // 不再堆线程、也不会让过期结果覆盖新视图。
+        // 取消上一次扫描（重复点 / 切根时旧线程尽早停手，不堆慢盘 IO）。
+        if let Some(old) = self.direct_cancel.take() {
+            old.store(true, Ordering::Relaxed);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.direct_cancel = Some(cancel.clone());
+        let (tx, rx) = channel();
+        self.direct_rx = Some(rx);
+        self.direct_pending_root = Some(canonical.clone());
+        let scan_root = root.to_path_buf();
+        let sort = self.lib.sort;
+        std::thread::Builder::new()
+            .name("m6-direct-scan".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let result = picasa_core::list_direct_photos_cancellable(&scan_root, sort, || {
+                    cancel.load(Ordering::Relaxed)
+                });
+                match result {
+                    Ok(rows) => {
+                        tracing::info!(root = %scan_root.display(), photos = rows.len(),
+                            ms = started.elapsed().as_millis() as u64, "直读扫描完成");
+                        let _ = tx.send(rows);
+                    }
+                    Err(e) => tracing::warn!(root = %scan_root.display(), error = %e, "直读扫描失败"),
+                }
+            })
+            .ok();
+        tracing::info!(root = %canonical, "直读浏览已启动后台扫描");
     }
 
     /// 某个文件夹路径是否落在「直接读文件」根下；是则返回该根的规范路径。
