@@ -27,7 +27,7 @@ pub struct Migration {
 /// 因为它成文时代码停在 v2；本仓库在 M2.1 收尾时又落了 v3（`eff_taken_at`）与
 /// v4（待补缩略图索引）。**内容按规格做，版本号以下面的 `SCHEMA_VERSION` 为准**，
 /// 已登记进 `docs/06` §12.1 冲突表。
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// v1 · M1 最小集（02 §5.3）。
 ///
@@ -534,6 +534,16 @@ ALTER TABLE photos ADD COLUMN color_space TEXT;
 ALTER TABLE photos ADD COLUMN gps         TEXT;
 "#;
 
+/// v11：M6 P1 评分与旗标（`21` §P1「评分/旗标」）。
+///
+/// 与 `starred` 一样**只进应用库，不写照片文件**（照片目录零写入红线）。
+/// `rating` 取 0–5（0 = 未评分）；`flag` 是 0/1 布尔，沿用 SQLite 的整数习惯。
+pub const V11: &str = r#"
+-- ============================================================ v11：M6 评分与旗标
+ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE photos ADD COLUMN flag   INTEGER NOT NULL DEFAULT 0;
+"#;
+
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -584,6 +594,11 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 10,
         name: "m6_exif_offline",
         sql: V10,
+    },
+    Migration {
+        version: 11,
+        name: "m6_rating_flag",
+        sql: V11,
     },
 ];
 

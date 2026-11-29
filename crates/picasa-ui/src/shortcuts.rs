@@ -41,6 +41,11 @@ pub enum KeyAction {
     OpenSettings,
     /// `⌘F`：展开并聚焦顶栏搜索（§7.2 搜索紧接在 + 之后）
     FocusSearch,
+    /// `0`–`5`：给选中照片打分（0 = 清除）。**只在网格生效**——
+    /// 查看器里 `Num1` 已经是「100%」，不复用（docs/24 S15「键位冲突」）。
+    SetRating(i64),
+    /// `P`：切换旗标（S15）。与评分同一作用域规则。
+    ToggleFlag,
 }
 
 /// 收集本帧的按键。`in_viewer` 决定用哪一套映射。
@@ -136,6 +141,24 @@ pub fn collect_ex(ctx: &Context, in_viewer: bool, input_focus_prev: bool) -> Vec
             }
             if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
                 out.push(KeyAction::Delete);
+            }
+            // M6 S15：0–5 打分、P 旗标。带 ⌘/⌃ 时不算（那些是别处的组合键）。
+            if !cmd && !shift {
+                for (key, n) in [
+                    (Key::Num0, 0),
+                    (Key::Num1, 1),
+                    (Key::Num2, 2),
+                    (Key::Num3, 3),
+                    (Key::Num4, 4),
+                    (Key::Num5, 5),
+                ] {
+                    if i.key_pressed(key) {
+                        out.push(KeyAction::SetRating(n));
+                    }
+                }
+                if i.key_pressed(Key::P) {
+                    out.push(KeyAction::ToggleFlag);
+                }
             }
         } else {
             // ---- 查看器 ----

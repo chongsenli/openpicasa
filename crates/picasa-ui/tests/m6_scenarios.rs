@@ -44,6 +44,8 @@ fn photo_row(id: i64, folder: &Path, name: &str, taken: Option<i64>) -> PhotoRow
         decoder_ver: 1,
         eff_taken_at: taken.unwrap_or(0),
         starred: false,
+        rating: 0,
+        flag: false,
     }
 }
 
@@ -266,4 +268,68 @@ fn s4_exif_survives_when_photo_is_offline() {
     let (empty, st) = viewer::exif_view(&row, None);
     assert_eq!(st, "未入库");
     assert!(empty.make.is_none());
+}
+
+// ── S15：评分与旗标（v11）────────────────────────────────────────────
+
+fn rating_photo(name: &str) -> picasa_db::PhotoInput {
+    picasa_db::PhotoInput {
+        name: name.to_string(),
+        name_key: name.to_ascii_lowercase(),
+        size_bytes: 1000,
+        mtime_ns: 1_000_000_000,
+        width: Some(20),
+        height: Some(15),
+        orientation: Some(1),
+        taken_at: Some(1000),
+        taken_at_src: 0,
+        format: 1,
+    }
+}
+
+#[test]
+fn s15_rating_and_flag_round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = picasa_db::Db::open(tmp.path().join("lib.sqlite")).unwrap();
+    let root = db.upsert_root("/photos", 0, false).unwrap();
+    let fid = db.upsert_folder("/photos", "/photos", None).unwrap();
+    db.set_folder_root(fid, root, None).unwrap();
+    db.apply_scan(
+        fid,
+        "/photos",
+        &[rating_photo("a.jpg"), rating_photo("b.jpg")],
+        0,
+    )
+    .unwrap();
+    let ids: Vec<i64> = db
+        .photos(None, Default::default(), 10)
+        .unwrap()
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+
+    // 默认未评分、无旗标
+    assert_eq!(db.rating_flag_of(ids[0]).unwrap(), (0, false));
+
+    // 打分 + 旗标
+    db.set_rating(&ids[..1], 4).unwrap();
+    db.set_flag(&ids[..1], true).unwrap();
+    assert_eq!(db.rating_flag_of(ids[0]).unwrap(), (4, true));
+    // 另一张不受影响
+    assert_eq!(db.rating_flag_of(ids[1]).unwrap(), (0, false));
+
+    // 越界夹紧；清除评分
+    db.set_rating(&ids[..1], 9).unwrap();
+    assert_eq!(db.rating_flag_of(ids[0]).unwrap().0, 5);
+    db.set_rating(&ids[..1], 0).unwrap();
+    assert_eq!(db.rating_flag_of(ids[0]).unwrap().0, 0);
+
+    // 重新查列表能读回（photo_cols / map_photo 下标对得上）
+    let rows = db.photos(None, Default::default(), 10).unwrap();
+    let a = rows.iter().find(|p| p.id == ids[0]).unwrap();
+    assert_eq!(a.rating, 0);
+    assert!(a.flag);
+    // 降级探测：迁移失败回退的旧库没有这两列时也必须能读（不能 no such column）
+    assert!(db.has_rating_column_for_test());
 }

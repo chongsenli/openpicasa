@@ -1003,6 +1003,45 @@ impl Library {
         Ok(ids.len())
     }
 
+    /// 批量设置评分（M6 S15，v11）。`rating = 0` 表示清除。
+    ///
+    /// 与收藏一样只写应用库、只改当前列表里的行状态，不整页重查。
+    pub fn batch_set_rating(&mut self, ids: Vec<i64>, rating: i64) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let r = rating.clamp(0, 5);
+        self.db()?.set_rating(&ids, r)?;
+        for p in self.photos.iter_mut() {
+            if ids.contains(&p.id) {
+                p.rating = r;
+            }
+        }
+        Ok(ids.len())
+    }
+
+    /// 批量切换旗标（M6 S15，v11）。返回设置后的状态。
+    pub fn batch_toggle_flag(&mut self, ids: Vec<i64>) -> Result<(usize, bool)> {
+        if ids.is_empty() {
+            return Ok((0, false));
+        }
+        // 以第一张的现状决定是「全部置上」还是「全部清掉」——
+        // 多选混合状态按 Picasa 惯例一律置上，再点一次才清。
+        let on = !self
+            .photos
+            .iter()
+            .find(|p| ids.contains(&p.id))
+            .map(|p| p.flag)
+            .unwrap_or(false);
+        self.db()?.set_flag(&ids, on)?;
+        for p in self.photos.iter_mut() {
+            if ids.contains(&p.id) {
+                p.flag = on;
+            }
+        }
+        Ok((ids.len(), on))
+    }
+
     /// 批量加标签。
     pub fn batch_add_tag(&mut self, label: &str) -> Result<usize> {
         let ids: Vec<i64> = self.selection.iter().copied().collect();

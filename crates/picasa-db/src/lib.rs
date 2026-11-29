@@ -105,6 +105,8 @@ pub struct Db {
     has_eff_col: bool,
     /// photos 是否已有 starred 列（v7+）。降级库 / 回退库为 false，查询走常量 0。
     has_starred_col: bool,
+    /// v11 的 `rating` / `flag` 是否在（迁移失败回退的旧库没有）。
+    has_rating_col: bool,
     /// v9 身份骨架表是否可用（标记守恒，见 `identity.rs`）。
     ///
     /// 探测 `photo_identities` 表而不是看 `schema_version()`：迁移失败回滚后版本号
@@ -149,6 +151,7 @@ impl Db {
             upgrade: None,
             has_eff_col: false,
             has_starred_col: false,
+            has_rating_col: false,
             has_identity: false,
         };
         if report.error.is_none() {
@@ -163,6 +166,7 @@ impl Db {
         // 必须在 migrate 之后探测：新建的库到这一步才把列建出来。
         db.has_eff_col = Self::detect_eff_col(&db.conn);
         db.has_starred_col = Self::detect_starred_col(&db.conn);
+        db.has_rating_col = Self::detect_starred_col_named(&db.conn, "rating");
         db.has_identity = db.table_exists("photo_identities")?;
         let mut report = report;
         report.to = db.schema_version()?;
@@ -179,11 +183,13 @@ impl Db {
             upgrade: None,
             has_eff_col: false,
             has_starred_col: false,
+            has_rating_col: false,
             has_identity: false,
         };
         db.migrate()?;
         db.has_eff_col = Self::detect_eff_col(&db.conn);
         db.has_starred_col = Self::detect_starred_col(&db.conn);
+        db.has_rating_col = Self::detect_starred_col_named(&db.conn, "rating");
         db.has_identity = db.table_exists("photo_identities")?;
         Ok(db)
     }
@@ -204,6 +210,17 @@ impl Db {
             return false;
         };
         rows.flatten().any(|name| name == "starred")
+    }
+
+    /// 通用的「这张表有没有这一列」探测（`table_xinfo`，能看见生成列）。
+    fn detect_starred_col_named(conn: &Connection, want: &str) -> bool {
+        let Ok(mut st) = conn.prepare("PRAGMA table_xinfo(photos)") else {
+            return false;
+        };
+        let Ok(rows) = st.query_map([], |r| r.get::<_, String>(1)) else {
+            return false;
+        };
+        rows.flatten().any(|name| name == want)
     }
 
     fn detect_eff_col(conn: &Connection) -> bool {
@@ -240,12 +257,25 @@ impl Db {
         format!(
             "p.id, p.folder_id, f.path, p.name, p.size_bytes, p.mtime_ns,
              p.width, p.height, p.orientation, p.taken_at, p.taken_at_src,
-             p.thumb_state, p.decoder_ver, {} AS eff_taken_at, {}",
+             p.thumb_state, p.decoder_ver, {} AS eff_taken_at, {},
+             {}",
             self.eff_col(),
             // v7 之前的库（迁移失败回退场景）没有 starred 列：给常量 0，
             // 让降级路径「能用」而不是一点开就 no such column 崩掉。
-            if self.has_starred_col { "p.starred" } else { "0 AS starred" }
+            if self.has_starred_col { "p.starred" } else { "0 AS starred" },
+            // v11 之前的库同理：给常量，让降级路径「能用」而不是点开就崩。
+            if self.has_rating_col {
+                "COALESCE(p.rating, 0) AS rating, COALESCE(p.flag, 0) AS flag"
+            } else {
+                "0 AS rating, 0 AS flag"
+            }
         )
+    }
+
+    /// 测试用：当前连接是否认到 v11 的 `rating` 列。
+    #[doc(hidden)]
+    pub fn has_rating_column_for_test(&self) -> bool {
+        self.has_rating_col
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -3300,6 +3330,8 @@ pub(crate) fn map_photo(r: &rusqlite::Row<'_>) -> rusqlite::Result<PhotoRow> {
         decoder_ver: r.get(12)?,
         eff_taken_at: r.get(13)?,
         starred: r.get::<_, Option<i64>>(14)?.map(|v| v != 0).unwrap_or(false),
+        rating: r.get::<_, Option<i64>>(15)?.unwrap_or(0),
+        flag: r.get::<_, Option<i64>>(16)?.map(|v| v != 0).unwrap_or(false),
     })
 }
 
@@ -3319,6 +3351,46 @@ impl Db {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// 给一批照片打分（0–5）。`0` 表示清除评分（`21` S15「点已选中的同一颗 = 清零」）。
+    ///
+    /// 只写应用库，不碰照片文件。越界值夹到 0–5，不做静默截断之外的额外动作。
+    pub fn set_rating(&self, photo_ids: &[i64], rating: i64) -> Result<()> {
+        let r = rating.clamp(0, 5);
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut st = tx.prepare("UPDATE photos SET rating = ?1 WHERE id = ?2")?;
+            for id in photo_ids {
+                st.execute(rusqlite::params![r, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 给一批照片置/清旗标。只写应用库，不碰照片文件。
+    pub fn set_flag(&self, photo_ids: &[i64], on: bool) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut st = tx.prepare("UPDATE photos SET flag = ?1 WHERE id = ?2")?;
+            for id in photo_ids {
+                st.execute(rusqlite::params![if on { 1 } else { 0 }, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 读一批照片现在的评分/旗标（打完后刷新界面用，避免整页重查）。
+    pub fn rating_flag_of(&self, photo_id: i64) -> Result<(i64, bool)> {
+        let mut st = self
+            .conn
+            .prepare("SELECT COALESCE(rating, 0), COALESCE(flag, 0) FROM photos WHERE id = ?1")?;
+        let row = st.query_row(rusqlite::params![photo_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0))
+        })?;
+        Ok(row)
     }
 
     /// 给一批照片打一个标签（幂等：已有的不会重复插）。

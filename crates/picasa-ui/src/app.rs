@@ -2232,6 +2232,73 @@ impl OpenPicasaApp {
     ///
     /// 三处入口（工具栏、树右键、`⌘⇧R`）都走这一个方法——**状态只有一个**，
     /// 三处各存一份必然不同步（RECURSE-01 的「三处状态同步」就是这条）。
+    /// M6 S15：给当前选中打分。`0` 清空。
+    ///
+    /// 直读模式（不走索引）的照片不在库里，没有可写的行 —— 提示一句，
+    /// 不静默吞掉（「不留半库」的另一面：不留假的成功）。
+    fn rate_selection(&mut self, rating: i64) {
+        let ids = self.lib.selection_ids();
+        self.rate_photos(&ids, rating);
+    }
+
+    /// 给指定照片打分（网格点星串与快捷键共用这一条写路径）。
+    fn rate_photos(&mut self, ids: &[i64], rating: i64) {
+        if self.lib.direct_root.is_some() {
+            self.lib.toast = Some(("直接读文件的照片不在索引库，暂不支持评分".into(), 3.0));
+            return;
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let n = ids.len();
+        match self.lib.batch_set_rating(ids.to_vec(), rating) {
+            Ok(0) => {}
+            Ok(_) => {
+                self.lib.toast = Some((
+                    if rating == 0 {
+                        format!("已清除 {n} 张的评分")
+                    } else {
+                        format!("已为 {n} 张打 {rating} 星")
+                    },
+                    2.5,
+                ));
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "设置评分失败");
+                self.lib.toast = Some((format!("评分未能保存：{e}"), 4.0));
+            }
+        }
+    }
+
+    /// M6 S15：切换选中照片的旗标。
+    fn toggle_flag_selection(&mut self) {
+        if self.lib.direct_root.is_some() {
+            self.lib.toast = Some(("直接读文件的照片不在索引库，暂不支持旗标".into(), 3.0));
+            return;
+        }
+        let ids = self.lib.selection_ids();
+        if ids.is_empty() {
+            return;
+        }
+        match self.lib.batch_toggle_flag(ids) {
+            Ok((0, _)) => {}
+            Ok((n, on)) => {
+                self.lib.toast = Some((
+                    if on {
+                        format!("已为 {n} 张加上旗标")
+                    } else {
+                        format!("已清除 {n} 张的旗标")
+                    },
+                    2.5,
+                ));
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "设置旗标失败");
+                self.lib.toast = Some((format!("旗标未能保存：{e}"), 4.0));
+            }
+        }
+    }
+
     fn toggle_recurse(&mut self) {
         if !self.lib.recurse_available() {
             return; // 「所有照片」视图下置灰（RECURSE-09）
@@ -2819,6 +2886,9 @@ impl OpenPicasaApp {
                 ctx.request_repaint();
             }
             KeyAction::ToggleRecurse => self.toggle_recurse(),
+            // M6 S15：0–5 打分。直读模式下照片不在索引库里，打分无处可存 → 提示而不静默丢失。
+            KeyAction::SetRating(n) => self.rate_selection(n),
+            KeyAction::ToggleFlag => self.toggle_flag_selection(),
             KeyAction::FocusSearch => {
                 self.search_open = true;
                 ctx.memory_mut(|m| m.request_focus(egui::Id::unique("topbar-search")));
@@ -3701,7 +3771,13 @@ impl OpenPicasaApp {
                 // 不需要也不该在持有 DB 锁的时候做。
                 self.dims.request_visible(&out.need_dims);
 
-                if let Some(click) = out.clicked {
+                // M6 S15：点在星串上 = 打分（网格里的独立热区，不选中、不打开）。
+                if let Some((index, n)) = out.rating_click {
+                    if let Some(p) = self.lib.photos.get(index) {
+                        let id = p.id;
+                        self.rate_photos(&[id], n);
+                    }
+                } else if let Some(click) = out.clicked {
                     self.lib
                         .click_select(click.index, click.additive, click.range);
                 }
@@ -6402,6 +6478,8 @@ mod m5_date_span_tests {
             decoder_ver: 0,
             eff_taken_at: taken,
             starred: false,
+            rating: 0,
+            flag: false,
         }
     }
     fn local(y: i32, m: u32, d: u32, h: u32) -> i64 {

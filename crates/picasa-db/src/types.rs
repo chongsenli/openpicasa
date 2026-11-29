@@ -159,6 +159,10 @@ pub struct PhotoRow {
     pub eff_taken_at: i64,
     /// 收藏（星标）。只存应用数据库（v7），不写照片文件。
     pub starred: bool,
+    /// 评分 0–5（v11）。0 = 未评分。只存应用库，不写文件。
+    pub rating: i64,
+    /// 旗标（v11）。只存应用库，不写文件。
+    pub flag: bool,
 }
 
 impl PhotoRow {

@@ -1499,6 +1499,8 @@ fn draw_caption(
         ),
         row.starred,
         &viewer.tags,
+        // M6 S15：评分与旗标在说明条里同排显示（只读；改分在网格点星串 / 数字键）。
+        (row.rating, row.flag),
         theme,
         bg,
     );
@@ -1524,11 +1526,13 @@ fn draw_caption(
 }
 
 /// 说明条里的「收藏 / 标签」一行（V3）。
+#[allow(clippy::too_many_arguments)]
 fn carve_star_and_tags(
     painter: &egui::Painter,
     area: Rect,
     starred: bool,
     tags: &[String],
+    rating: (i64, bool),
     theme: &Theme,
     bg: Color32,
 ) {
@@ -1555,11 +1559,27 @@ fn carve_star_and_tags(
         painter.text(pos2(x, cy), Align2::LEFT_CENTER, "收藏", font.clone(), ink);
         x += 30.0;
     }
-    if tags.is_empty() && !starred {
+    // M6 S15：5 颗评分星（实心到 N 星）+ 旗标。未评分画灰星（查看器里要看得到位置）。
+    let (r_n, flagged) = rating;
+    for i in 0..5i64 {
+        let c = pos2(x + 6.0 + i as f32 * 13.0, cy);
+        let color = if i < r_n {
+            theme.star
+        } else {
+            theme.star.gamma_multiply(0.28)
+        };
+        icons::draw_star(painter, c, 5.0, color);
+    }
+    x += 5.0 * 13.0 + 6.0;
+    if flagged {
+        painter.text(pos2(x, cy), Align2::LEFT_CENTER, "旗标", font.clone(), ink);
+        x += 34.0;
+    }
+    if tags.is_empty() && !starred && r_n == 0 && !flagged {
         painter.text(
             pos2(x, cy),
             Align2::LEFT_CENTER,
-            "未收藏 · 无标签",
+            "未收藏 · 未评分 · 无标签",
             font,
             ink,
         );
@@ -3011,6 +3031,8 @@ mod tests {
             decoder_ver: 0,
             eff_taken_at: taken_at,
             starred: id % 2 == 0,
+            rating: 0,
+            flag: false,
         }
     }
 

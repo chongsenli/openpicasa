@@ -943,6 +943,11 @@ pub struct GridOutput {
     /// 本帧实际上传的贴图张数（正常纹理档 = 预算初值 − 剩余预算；图集档为 0），
     /// 用于核对「每帧上传 ≤ TEX_UPLOAD_PER_FRAME」的锁死常量。
     pub uploads_this_frame: u8,
+    /// M6 S15：本帧在**星串**上的点击 —— `(该格索引, 点到的星数)`。
+    ///
+    /// 点第 N 颗 = 打 N 星；点已选中的同一颗 = 清零（S15 交互）。
+    /// 星串是格内独立热区，命中它就不算「选中这张」。
+    pub rating_click: Option<(usize, i64)>,
 }
 
 /// M4.1：一次框选的结果（`docs/13` §4 M41-UI-10）。
@@ -1057,6 +1062,7 @@ pub fn show(
         clear_filters: false,
         blank_cells: 0,
         uploads_this_frame: 0,
+            rating_click: None,
     };
 
     // 原型：`div.card` 里是 `div.content`（滚动区）+ `div.status`（底栏 32）。
@@ -1594,10 +1600,26 @@ pub fn show(
                 // R-M42-2 不新增 DB 字段），所以 `true` → 右上角一颗金色五角星，
                 // `false` → 不画。星形自绘（`icons::draw_star`，不依赖字体 glyph），
                 // 直接读 `row.starred` 零查库；与左上选中角标分置两侧、不重叠。
+                // ---- 评分 1–5（M6 S15，v11）----
+                // 右上角：5 颗 8px 星，实心 = 已给到这一星，空心 = 未到。
+                // 「未评分不画空星」——比画五颗灰星安静（S15 状态表）。
+                let rating_rect = rating_stars_rect(frame);
+                let rating_w = if row.rating > 0 {
+                    draw_rating_stars(&painter, frame, row.rating, theme)
+                } else {
+                    0.0
+                };
+
+                // ---- 旗标（v11）：左下小白旗 ----
+                if row.flag {
+                    draw_flag_badge(&painter, frame, theme);
+                }
+
                 if row.starred {
                     // M5：亮色金 `#f5b942` / 暗色强调 `#00dfe1`（M5-GR-07），
-                    // 仍是布尔星标（不是 1–5 颗）。
-                    let (c, r) = star_badge(frame);
+                    // 仍是布尔星标（不是 1–5 颗）。有评分时整体左移，避免压住星串。
+                    let (mut c, r) = star_badge(frame);
+                    c.x -= rating_w;
                     if !theme.dark {
                         painter.circle_filled(c, r + 2.0, Color32::from_black_alpha(110));
                     }
@@ -1609,7 +1631,15 @@ pub fn show(
                 }
 
                 // ---- 交互 ----
-                if response.double_clicked() {
+                // 星串优先：点在星串上就是打分，不触发选中/打开（S15 热区互斥）。
+                if response.clicked()
+                    && let Some(p) = response.interact_pointer_pos()
+                    && rating_rect.contains(p)
+                {
+                    let star_idx = star_index_at(rating_rect, p);
+                    let n = if star_idx == row.rating { 0 } else { star_idx };
+                    out.rating_click = Some((index, n));
+                } else if response.double_clicked() {
                     out.opened = Some(index);
                 } else if response.clicked() {
                     let mods = ui.input(|i| i.modifiers);
@@ -2012,6 +2042,81 @@ fn star_badge(frame: Rect) -> (egui::Pos2, f32) {
     let r = (frame.width() * 0.14).clamp(3.5, 7.0);
     let c = pos2(frame.right() - r - 3.0, frame.top() + r + 3.0);
     (c, r)
+}
+
+/// 评分星串（5 颗）在格子里的矩形 —— 绘制与命中检测共用这一份几何。
+fn rating_stars_rect(frame: Rect) -> Rect {
+    let r = 3.6;
+    let gap = 1.2;
+    let total = 5.0 * (r * 2.0) + 4.0 * gap;
+    let right = frame.right() - 4.0;
+    let cy = frame.top() + 4.0 + r;
+    Rect::from_min_max(
+        pos2(right - total, cy - r - 2.0),
+        pos2(right, cy + r + 2.0),
+    )
+}
+
+/// 点在星串上命中第几颗（1–5）。
+fn star_index_at(rect: Rect, p: egui::Pos2) -> i64 {
+    let step = rect.width() / 5.0;
+    (((p.x - rect.left()) / step).floor() as i64 + 1).clamp(1, 5)
+}
+
+/// 网格右上角画 1–5 颗评分星，返回占用的宽度（供星标角标避让）。
+///
+/// 星径固定 3.6、间距 1.2：在那个尺寸下 5 颗合计 ≈ 44 px，
+/// 85 px 的最小格也放得下，且不会和左上选中角标打架。
+fn draw_rating_stars(painter: &egui::Painter, frame: Rect, rating: i64, theme: &Theme) -> f32 {
+    let r = 3.6;
+    let gap = 1.2;
+    let total = 5.0 * (r * 2.0) + 4.0 * gap;
+    let right = frame.right() - 4.0;
+    let cy = frame.top() + 4.0 + r;
+    // 暗底条：亮图上也能看清（亮色主题才需要，暗色格子本身够暗）。
+    if !theme.dark {
+        let bg = Rect::from_min_max(
+            pos2(right - total - 3.0, cy - r - 2.0),
+            pos2(right + 1.0, cy + r + 2.0),
+        );
+        painter.rect_filled(bg, 3.0, Color32::from_black_alpha(110));
+    }
+    let empty = theme.star.gamma_multiply(0.30);
+    for i in 0..5i64 {
+        let cx = right - total + r + i as f32 * (r * 2.0 + gap);
+        let filled = i < rating;
+        icons::draw_star(painter, pos2(cx, cy), r, if filled { theme.star } else { empty });
+    }
+    // 让出「星串 + 与星标的间隙」。
+    total + 6.0
+}
+
+/// 网格左下角的小白旗（13 px 量级）。图标库里没有 Flag，按形状自绘，
+/// 与星标/选中角标三点分置、互不遮挡（S15「三区分开」）。
+fn draw_flag_badge(painter: &egui::Painter, frame: Rect, theme: &Theme) {
+    let h = (frame.height() * 0.20).clamp(10.0, 16.0);
+    let left = frame.left() + 5.0;
+    let bot = frame.bottom() - 5.0;
+    let color = if theme.dark {
+        Color32::from_white_alpha(220)
+    } else {
+        Color32::WHITE
+    };
+    // 旗杆
+    painter.line_segment(
+        [pos2(left, bot), pos2(left, bot - h)],
+        egui::Stroke::new(1.4, color),
+    );
+    // 旗面（三角）
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            pos2(left, bot - h),
+            pos2(left + h * 0.78, bot - h + h * 0.26),
+            pos2(left, bot - h + h * 0.52),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
 }
 
 /// 从图集里画一格。返回 `false` 表示这张还没进图集（调用方画占位）。
@@ -2668,6 +2773,8 @@ mod tests {
             // 与 v3 生成列同口径：有 taken_at 就用它
             eff_taken_at: taken_at,
             starred: false,
+            rating: 0,
+            flag: false,
         }
     }
 
