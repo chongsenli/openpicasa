@@ -73,6 +73,48 @@ impl DirectSource {
     }
 }
 
+/// M6 直读：左栏文件夹树的一个节点（纯数据，无 IO）。
+///
+/// `children = None` 表示「还没加载」——点展开箭头时由 UI 在后台线程调
+/// `list_direct_subdirs` 填充，慢盘只在用户真的展开那一刻才读，不阻塞启动。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectTreeNode {
+    /// 规范化绝对路径（点击行名时作为新的直读根）。
+    pub path: String,
+    /// 显示名（`file_name`）。
+    pub name: String,
+    /// 深度（根 = 0），决定左栏缩进。
+    pub depth: usize,
+    /// `None` = 未加载；`Some(vec)` = 已加载（可能为空 = 叶子目录）。
+    pub children: Option<Vec<DirectTreeNode>>,
+    /// 是否展开。收起时不画 children，但保留已加载数据（再展开无需重读）。
+    pub expanded: bool,
+}
+
+impl DirectTreeNode {
+    /// 造一个未加载的节点。
+    pub fn new(path: impl Into<String>, name: impl Into<String>, depth: usize) -> Self {
+        Self {
+            path: path.into(),
+            name: name.into(),
+            depth,
+            children: None,
+            expanded: false,
+        }
+    }
+
+    /// 用一列子目录填充本节点（不改 expanded，由调用方决定展开与否）。
+    pub fn set_children(&mut self, subs: Vec<(String, std::path::PathBuf, bool)>) {
+        self.children = Some(
+            subs.into_iter()
+                .map(|(name, path, _)| {
+                    DirectTreeNode::new(paths::canonical_string(&path), name, self.depth + 1)
+                })
+                .collect(),
+        );
+    }
+}
+
 /// 直读扫描结果：`truncated = true` 表示到达 `MAX_DIRECT_PHOTOS` 上限。
 #[derive(Debug)]
 pub struct DirectScan {

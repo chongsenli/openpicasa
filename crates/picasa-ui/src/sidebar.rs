@@ -107,6 +107,10 @@ pub enum SidebarAction {
     ToggleFolder(String),
     /// M6：点文件夹行。app 侧据此判断该根是否处于「直接读文件」模式。
     OpenFolder { path: String, id: i64 },
+    /// M6 直读树：点展开箭头（后台列子目录，不改照片区）。
+    DirectExpand(String),
+    /// M6 直读树：点行名进入该目录（切换照片区）。
+    DirectOpen(String),
     ToggleSection(String),
     TrayToggle,
     TrayClear,
@@ -179,6 +183,10 @@ pub struct SidebarCtx<'a> {
     pub imported_collapsed: bool,
     /// M6 P0：处于「直接读文件」模式的根（规范路径），用于文件夹行来源图标。
     pub direct_roots: Vec<String>,
+    /// M6 直读树（按需展开）。`Some` 时用树绘制「文件夹」组，替代 DB 扁平行。
+    pub direct_tree: Option<&'a picasa_core::DirectTreeNode>,
+    /// 当前直读目录（行名高亮 = 照片区所在目录）。
+    pub direct_current: Option<&'a str>,
     pub has_focus: bool,
     /// 索引进度快照：左栏的**状态点**与计数必须与面板/弹框同源（`04` §3.2）
     pub snapshot: &'a IndexSnapshot,
@@ -296,7 +304,13 @@ pub fn show(
                     "文件夹" => {
                         section_title(ui, ctx.theme, "文件夹", ctx.folders_collapsed, &mut actions);
                         if !ctx.folders_collapsed {
-                            folder_tree(ui, lib, &*ctx, &mut actions);
+                            // M6 直读：用文件系统树（箭头展开 / 行名进入）；
+                            // 索引路径仍是原来的 DB 文件夹树。
+                            if let Some(tree) = ctx.direct_tree {
+                                direct_tree_ui(ui, tree, ctx, &mut actions);
+                            } else {
+                                folder_tree(ui, lib, &*ctx, &mut actions);
+                            }
                         }
                     }
                     _ => {}
@@ -923,6 +937,97 @@ fn fav_row(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     resp
+}
+
+/// M6 直读文件夹树：递归绘制。
+///
+/// - 行名点击 → `DirectOpen(path)`：把照片区切到该目录。
+/// - 展开箭头点击 → `DirectExpand(path)`：App 在后台列子目录后填节点（不改照片区）。
+/// - 当前照片区所在目录高亮（`direct_current`）。
+fn direct_tree_ui(
+    ui: &mut Ui,
+    node: &picasa_core::DirectTreeNode,
+    ctx: &SidebarCtx<'_>,
+    actions: &mut Vec<SidebarAction>,
+) {
+    let t = *ctx.theme;
+    let row_h = Metrics::sidebar_row_h(t.dark);
+    let indent = 8.0 + node.depth as f32 * Metrics::SIDEBAR_INDENT;
+
+    // 当前行是否是照片区所在目录。
+    let active = ctx.direct_current == Some(node.path.as_str());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+    let painter = ui.painter_at(rect);
+    let pill = rect.shrink2(vec2(6.0, 1.0));
+    if active {
+        painter.rect_filled(pill, t.radius_btn, t.sidebar_selected);
+    } else if resp.hovered() {
+        painter.rect_filled(pill, t.radius_btn, t.sidebar_hover);
+    }
+
+    // 展开箭头：有子目录（或还没加载）才画。已加载但为空 = 叶子，不画。
+    let has_children = node
+        .children
+        .as_ref()
+        .map(|c| !c.is_empty())
+        .unwrap_or(true); // None = 未加载，允许点开试一次
+    if has_children {
+        let chev = Rect::from_center_size(
+            pos2(rect.left() + indent + 7.0, rect.center().y),
+            vec2(9.0, 9.0),
+        );
+        icons::draw(
+            &painter,
+            if node.expanded {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            },
+            chev,
+            t.text_secondary,
+            1.2,
+        );
+        let chev_rect = Rect::from_center_size(
+            pos2(rect.left() + indent + 7.0, rect.center().y),
+            vec2(16.0, row_h),
+        );
+        let chev_resp = ui.interact(
+            chev_rect,
+            ui.scope_id().with(("direct-chev", &node.path)),
+            Sense::click(),
+        );
+        if chev_resp.clicked() {
+            actions.push(SidebarAction::DirectExpand(node.path.clone()));
+        }
+    }
+
+    // 文件夹图标（复用 DB 树的线性文件夹画法）。
+    let icon_x = rect.left() + indent + 24.0;
+    let icon_rect = Rect::from_center_size(pos2(icon_x, rect.center().y), vec2(16.0, 14.0));
+    draw_folder_icon_line(&painter, icon_rect, t.toolbar_icon);
+
+    // 名称（行名点击 = 进入该目录）。箭头热区已单独 interact，不会重叠误触。
+    let text_x = icon_rect.right() + 7.0;
+    let text_color = if active { t.row_selected_text } else { t.text_primary };
+    painter.text(
+        pos2(text_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        &node.name,
+        FontId::new(sidebar_row_font_size(&t), egui::FontFamily::Proportional),
+        text_color,
+    );
+    if resp.clicked() {
+        actions.push(SidebarAction::DirectOpen(node.path.clone()));
+    }
+
+    // 递归子节点：只有展开且有已加载 children 才画。
+    if node.expanded
+        && let Some(children) = &node.children
+    {
+        for child in children {
+            direct_tree_ui(ui, child, ctx, actions);
+        }
+    }
 }
 
 fn folder_tree(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut Vec<SidebarAction>) {

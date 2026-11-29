@@ -833,49 +833,6 @@ impl Library {
         self.reload_photos()
     }
 
-    /// 直读模式：用后台线程列出的子目录搭左栏导航树（UI 线程零 IO）。
-    ///
-    /// `folder_id < -1_000_000_000` 标记「这是 FS 目录，不在 DB 里」；
-    /// App 的 `OpenFolder` action 据此把路径直接喂给 `enter_direct_root` 进入下一层。
-    pub fn set_direct_subdir_rows(
-        &mut self,
-        root: &str,
-        subdirs: Vec<(String, std::path::PathBuf, bool)>,
-    ) {
-        let mut rows = Vec::new();
-        // 第 0 行「.. 返回上级」（已在盘根则省掉）。
-        if let Some(parent) = std::path::Path::new(root).parent() {
-            let pp = paths::canonical_string(parent);
-            if pp != root && !pp.is_empty() {
-                rows.push(FolderRowView {
-                    path: pp,
-                    name: ".. 返回上级".to_string(),
-                    folder_id: Some(-1_000_000_000),
-                    count: 0,
-                    has_children: false,
-                    collapsed: false,
-                    depth: 0,
-                });
-            }
-        }
-        for (name, path, _has_children) in subdirs {
-            let p = paths::canonical_string(&path);
-            rows.push(FolderRowView {
-                path: p,
-                name,
-                folder_id: Some(-1_000_000_001 - rows.len() as i64),
-                count: 0, // 直读不数照片（数了就要递归，违背"一层"原则）
-                // FS 目录不做树内折叠：设 false 才不会画那个「拦截点击」的展开箭头
-                // （箭头走 ToggleFolder，对不在 DB 树里的 FS 路径是空操作，
-                //  用户点行左侧会像「按钮坏了」）。点整行直接进下一层。
-                has_children: false,
-                collapsed: false,
-                depth: 1,
-            });
-        }
-        self.local_visible_folders = rows;
-    }
-
     /// 后台直读扫描完成：把照片列表换成结果（UI 线程调用）。
     pub fn set_direct_photos(&mut self, rows: Vec<PhotoRow>) {
         self.photos_total = rows.len();

@@ -66,6 +66,34 @@ pub(crate) fn can_go_up(current: &str, entry_root: Option<&str>) -> bool {
     }
 }
 
+/// M6 直读树：按路径递归查找节点（只读）。
+pub(crate) fn find_direct_node<'a>(
+    node: &'a picasa_core::DirectTreeNode,
+    path: &str,
+) -> Option<&'a picasa_core::DirectTreeNode> {
+    if node.path == path {
+        return Some(node);
+    }
+    node.children
+        .as_ref()?
+        .iter()
+        .find_map(|c| find_direct_node(c, path))
+}
+
+/// M6 直读树：按路径递归查找节点（可写）。找不到返回 `None`。
+fn find_direct_node_mut<'a>(
+    node: &'a mut picasa_core::DirectTreeNode,
+    path: &str,
+) -> Option<&'a mut picasa_core::DirectTreeNode> {
+    if node.path == path {
+        return Some(node);
+    }
+    let children = node.children.as_mut()?;
+    children
+        .iter_mut()
+        .find_map(|c| find_direct_node_mut(c, path))
+}
+
 /// 索引管理页数据的刷新间隔（毫秒）。
 ///
 /// 规格 §6.1 的上限是 4 次/秒（`picasa_core::SNAPSHOT_HZ_MAX`），这里取 1 次/秒：
@@ -132,6 +160,11 @@ pub struct OpenPicasaApp {
     /// M6 直读导航：用户最初选「不走索引」导入的那个根。
     /// 「↑ 上级」按钮只在当前目录是它的严格子路径时显示，防止一路退到磁盘根。
     direct_entry_root: Option<String>,
+    /// M6 直读：左栏文件夹树（按需展开；根 = 最初导入的根）。
+    direct_tree: Option<picasa_core::DirectTreeNode>,
+    /// 展开箭头后台列子目录的返回：`(节点路径, 子目录列表)`。
+    /// 与 `direct_rx`（照片扫描）分开，避免展开树时把照片列表换掉。
+    direct_children_rx: Option<Receiver<(String, Vec<(String, std::path::PathBuf, bool)>)>>,
     cache: TextureCache,
     /// 栅格布局缓存（C1）：photos 不变时布局一次都不重算
     grid_layout: grid::GridCache,
@@ -486,6 +519,8 @@ impl OpenPicasaApp {
             direct_pending_root: None,
             direct_cancel: None,
             direct_entry_root: None,
+            direct_tree: None,
+            direct_children_rx: None,
             filter_menu_open: false,
             filter_menu_frame: u64::MAX,
             filter_menu_pos: Pos2::ZERO,
@@ -2351,8 +2386,36 @@ impl OpenPicasaApp {
                 if self.lib.direct_root_path() == pending.as_deref() {
                     let n = rows.len();
                     self.lib.set_direct_photos(rows);
-                    // 用后台列出的子目录搭左栏导航树（含「.. 返回上级」）。
-                    self.lib.set_direct_subdir_rows(&pending.unwrap_or_default(), subdirs);
+                    // M6 树：把这次扫描顺便列出的子目录填到**对应节点**上。
+                    // 关键是别重建整棵树——否则用户已展开的其它分支会全部收起。
+                    if let Some(root_path) = pending.clone() {
+                        // 先只读判断「树里是否已有这个节点」，避免在 match guard
+                        // 里做可变借用（Rust 不允许）。
+                        let in_tree = self
+                            .direct_tree
+                            .as_ref()
+                            .is_some_and(|t| find_direct_node(t, &root_path).is_some());
+                        if in_tree {
+                            // 已有节点：只填它的 children，保留别处的展开状态。
+                            if let Some(tree) = self.direct_tree.as_mut()
+                                && let Some(node) = find_direct_node_mut(tree, &root_path)
+                            {
+                                node.set_children(subdirs);
+                                node.expanded = true;
+                            }
+                        } else {
+                            // 树不存在，或当前目录不在树里（例如从外部新导入的根）：
+                            // 以它为新根重建一棵树。
+                            let name = std::path::Path::new(&root_path)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| root_path.clone());
+                            let mut node = picasa_core::DirectTreeNode::new(root_path, name, 0);
+                            node.set_children(subdirs);
+                            node.expanded = true; // 根默认展开，第一层子目录一眼可见
+                            self.direct_tree = Some(node);
+                        }
+                    }
                     self.sidebar_groups_dirty = true;
                     self.refresh_view_header();
                     ctx.request_repaint();
@@ -2369,6 +2432,19 @@ impl OpenPicasaApp {
                 self.direct_rx = None;
                 self.direct_pending_root = None;
                 self.direct_cancel = None;
+        }
+        // M6 直读树：展开箭头触发的子目录加载完成 → 填到对应节点。
+        if let Some(rx) = self.direct_children_rx.as_ref()
+            && let Ok((path, subs)) = rx.try_recv()
+        {
+            if let Some(tree) = self.direct_tree.as_mut()
+                && let Some(node) = find_direct_node_mut(tree, &path)
+            {
+                node.set_children(subs);
+                node.expanded = true;
+                self.sidebar_groups_dirty = true;
+            }
+            self.direct_children_rx = None;
         }
         let mut need_reload = false;
         while let Ok(ev) = self.rx.try_recv() {
@@ -3142,6 +3218,8 @@ impl OpenPicasaApp {
                         import_groups: &self.sidebar_import_groups,
                         imported_collapsed: self.imported_collapsed,
                         direct_roots,
+                        direct_tree: self.direct_tree.as_ref(),
+                        direct_current: self.lib.direct_root_path(),
                         has_focus: ctx.memory(|m| m.focused()).is_none(),
                         snapshot: &snap,
                     };
@@ -3399,6 +3477,14 @@ impl OpenPicasaApp {
 
     fn apply_sidebar_action(&mut self, action: SidebarAction, ctx: &egui::Context) {
         match action {
+            // M6 直读树：点行名 → 照片区切到该目录（后台扫描）。
+            SidebarAction::DirectOpen(path) => {
+                self.enter_direct_for_root(std::path::Path::new(&path));
+            }
+            // M6 直读树：点箭头 → 后台列子目录填节点，不改照片区。
+            SidebarAction::DirectExpand(path) => {
+                self.expand_direct_node(&path);
+            }
             SidebarAction::OpenFolder { path, id } => {
                 // M6：负 folder_id = FS 子目录磁贴（直读模式下由
                 // set_direct_subdir_rows 合成），直接把它的路径当新根进入下一层，
@@ -3440,6 +3526,11 @@ impl OpenPicasaApp {
             SidebarAction::ShowView(view) => {
                 if let Err(e) = self.lib.set_view(view) {
                     tracing::warn!(error = %e, "切换视图失败");
+                }
+                // M6：换到索引视图 = 离开直读，丢掉直读树（重新导入时会重建）。
+                if self.lib.direct_root_path().is_none() {
+                    self.direct_tree = None;
+                    self.direct_children_rx = None;
                 }
                 // IDX-22 P1：「本视图 N」跟着范围走，换视图必须重算。
                 self.sidebar_groups_dirty = true;
@@ -5483,6 +5574,42 @@ impl OpenPicasaApp {
     }
 
     /// 进入某个根的直读浏览：载入文件系统照片列表 + 收起查看器 + 重置滚动。
+    /// M6 直读树：展开/收起某个节点。
+    ///
+    /// - 已加载（`children = Some`）：只翻转 `expanded`，零 IO。
+    /// - 未加载：后台线程 `list_direct_subdirs`，结果经 `direct_children_rx` 回填。
+    ///   慢盘只在用户真的点箭头那一刻读，不阻塞 UI。
+    fn expand_direct_node(&mut self, path: &str) {
+        // 先看这个节点是否已加载；顺手翻转 expanded。
+        let Some(tree) = self.direct_tree.as_mut() else {
+            return;
+        };
+        let Some(node) = find_direct_node_mut(tree, path) else {
+            return;
+        };
+        if let Some(children) = &node.children {
+            // 已加载：仅展开/收起；空目录不展开（避免点了没反应）。
+            if !children.is_empty() {
+                node.expanded = !node.expanded;
+            }
+            return;
+        }
+        // 未加载：先置展开（画圈等待），后台列目录。
+        node.expanded = true;
+        let target = path.to_string();
+        let (tx, rx) = channel();
+        self.direct_children_rx = Some(rx);
+        std::thread::Builder::new()
+            .name("m6-direct-subdirs".into())
+            .spawn(move || {
+                let subs = picasa_core::list_direct_subdirs(std::path::Path::new(&target))
+                    .unwrap_or_default();
+                tracing::debug!(path = %target, subdirs = subs.len(), "直读子目录加载完成");
+                let _ = tx.send((target, subs));
+            })
+            .ok();
+    }
+
     fn enter_direct_for_root(&mut self, root: &std::path::Path) {
         let canonical = picasa_core::paths::canonical_string(root);
         if let Err(e) = self.lib.enter_direct_root(root) {
@@ -5932,7 +6059,36 @@ pub fn folder_ctx_items(is_root: bool) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod m6_direct_nav_tests {
-    use super::{FS_PARENT_ROW_ID, can_go_up, is_fs_dir_id};
+    use super::{FS_PARENT_ROW_ID, can_go_up, find_direct_node, find_direct_node_mut, is_fs_dir_id};
+
+    /// 直读树：按路径递归查找要能找到任意深度的节点，找不到返回 None。
+    #[test]
+    fn direct_tree_lookup_walks_children() {
+        let mut root = picasa_core::DirectTreeNode::new("/a", "a", 0);
+        let mut child = picasa_core::DirectTreeNode::new("/a/b", "b", 1);
+        let leaf = picasa_core::DirectTreeNode::new("/a/b/c", "c", 2);
+        child.children = Some(vec![leaf]);
+        root.children = Some(vec![child]);
+        root.expanded = true;
+
+        assert!(find_direct_node(&root, "/a").is_some());
+        assert!(find_direct_node(&root, "/a/b").is_some());
+        assert!(find_direct_node(&root, "/a/b/c").is_some(), "最深一层也要能找到");
+        assert!(find_direct_node(&root, "/a/zzz").is_none());
+        // 可变版同样要能定位到深层节点（展开箭头回填 children 依赖它）。
+        assert!(find_direct_node_mut(&mut root, "/a/b/c").is_some());
+    }
+
+    /// 未加载节点的 `children` 是 None；`set_children` 之后变成 Some。
+    #[test]
+    fn direct_tree_node_loads_lazily() {
+        let mut n = picasa_core::DirectTreeNode::new("/x", "x", 0);
+        assert!(n.children.is_none(), "新建节点必须是「未加载」");
+        n.set_children(vec![("y".into(), std::path::PathBuf::from("/x/y"), false)]);
+        assert_eq!(n.children.as_ref().map(|c| c.len()), Some(1));
+        // 深度随父节点 +1，保证左栏缩进正确。
+        assert_eq!(n.children.as_ref().unwrap()[0].depth, 1);
+    }
 
     /// 回归锁：`.. 返回上级` 行的 id 正好是 FS_PARENT_ROW_ID。
     /// 曾因判断写成 `<`（严格小于）漏掉本行，导致「返回上级」点了没反应。
