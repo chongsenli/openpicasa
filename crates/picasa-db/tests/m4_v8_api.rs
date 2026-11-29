@@ -41,16 +41,19 @@ fn open(path: &Path) -> Db {
 
 #[test]
 fn v8_migration_is_last_and_adds_expected_tables() {
-    // M4.3 阶段 0：v9 身份骨架/检查点迁移接在 v8 之后；v8 的 EXIF/相册列与表仍须存在。
-    assert_eq!(SCHEMA_VERSION, 9);
-    assert_eq!(MIGRATIONS.last().unwrap().version, 9);
+    // M4.3 阶段 0：v9 身份骨架/检查点；M6 P0-3：v10 补 color_space/gps 两列。
+    // v8 的 EXIF/相册列与表仍须存在。
+    assert_eq!(SCHEMA_VERSION, 10);
+    assert_eq!(MIGRATIONS.last().unwrap().version, 10);
     let tmp = tempfile::tempdir().unwrap();
     let db = Db::open(tmp.path().join("lib.sqlite")).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 9);
+    assert_eq!(db.schema_version().unwrap(), 10);
     let cols = db.column_names("photos").unwrap();
     for c in [
         "camera_make", "camera_model", "lens_model", "focal_length", "f_number",
         "exposure_time", "iso", "exif_status", "exif_error",
+        // v10（M6 P0-3）：信息栏离线显示所需
+        "color_space", "gps",
     ] {
         assert!(cols.iter().any(|x| x == c), "缺少列 {c}");
     }

@@ -93,9 +93,9 @@ fn v8_library_upgrades_to_v9_with_rows_intact() {
     let tmp = tempfile::tempdir().unwrap();
     let (db, db_path) = open_fixture(tmp.path());
 
-    // 版本钉子：v9 接在 v8 后面
-    assert_eq!(SCHEMA_VERSION, 9);
-    assert_eq!(MIGRATIONS.last().unwrap().version, 9);
+    // 版本钉子：v9 接在 v8 后面；M6 P0-3 再挂 v10
+    assert_eq!(SCHEMA_VERSION, 10);
+    assert_eq!(MIGRATIONS.last().unwrap().version, 10);
     assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
 
     // 行数一条都不能少（只增列/表，不动数据）

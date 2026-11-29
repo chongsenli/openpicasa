@@ -38,6 +38,8 @@ pub enum SettingsAction {
     AddFolder,
     /// M5-R3：验收用临时外观开关（不是 §11 #4 的定稿入口）。
     SetAppearance(Appearance),
+    /// M6 P0-1：查看器滚轮 = 缩放 / 翻页。
+    SetViewerScrollPage(bool),
 }
 
 /// 设置页标题（窗口标题与页内标题**必须是同一句**，测试锁定）。
@@ -68,6 +70,7 @@ pub fn show(
     ctx: &Context,
     theme: &Theme,
     appearance: Appearance,
+    viewer_scroll_page: bool,
     open: &mut bool,
 ) -> Option<SettingsAction> {
     if !*open {
@@ -106,6 +109,24 @@ pub fn show(
             });
             ui.add_space(10.0);
 
+            // ---- 查看器：滚轮行为（M6 P0-1）----
+            section(ui, theme, "查看器");
+            ui.horizontal(|ui| {
+                ui.label("滚轮：");
+                if ui
+                    .selectable_label(!viewer_scroll_page, "缩放（默认）")
+                    .clicked()
+                    && viewer_scroll_page
+                {
+                    action = Some(SettingsAction::SetViewerScrollPage(false));
+                }
+                if ui.selectable_label(viewer_scroll_page, "翻页").clicked() && !viewer_scroll_page
+                {
+                    action = Some(SettingsAction::SetViewerScrollPage(true));
+                }
+            });
+            ui.add_space(10.0);
+
             // ---- 图库来源（已确认的入口壳之一；与顶栏「导入」同一 add_folder）----
             section(ui, theme, "图库来源");
             ui.add_space(4.0);
@@ -117,9 +138,11 @@ pub fn show(
             // ---- 索引：底栏入口删除后的正规入口 ----
             section(ui, theme, "索引");
             ui.label(
-                RichText::new("索引管理包含任务、关注文件夹、排除项、存储与诊断、导入 / 导出五个标签。")
-                    .size(11.5)
-                    .color(theme.text_secondary),
+                RichText::new(
+                    "索引管理包含任务、关注文件夹、排除项、存储与诊断、导入 / 导出五个标签。",
+                )
+                .size(11.5)
+                .color(theme.text_secondary),
             );
             ui.add_space(4.0);
             if ui.button(OPEN_INDEX_MANAGER_LABEL).clicked() {
@@ -209,7 +232,9 @@ mod tests {
             None => app,
         };
         // 两个入口都调 open_at，且都传同一份 failed_task_count。
-        let calls = prod.matches(".open_at(&self.mgmt, self.mgmt.failed_task_count)").count();
+        let calls = prod
+            .matches(".open_at(&self.mgmt, self.mgmt.failed_task_count)")
+            .count();
         assert!(
             calls >= 3,
             "更多菜单 / 设置页 / 浮层详情都应走同一个 open_at（实际 {calls} 处）"

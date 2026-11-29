@@ -53,6 +53,8 @@ pub fn probe_paths(pending: Vec<(i64, PathBuf)>) -> (Vec<(i64, PhotoExif)>, usiz
                     f_number: s.f_number,
                     exposure_time: s.exposure_time,
                     iso: s.iso,
+                    color_space: s.color_space,
+                    gps: s.gps,
                     status: 1,
                     error: None,
                 }

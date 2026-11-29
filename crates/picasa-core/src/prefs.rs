@@ -108,6 +108,9 @@ pub struct Preferences {
     pub viewer_bg: u8,
     /// 查看器信息面板是否展开（F2-09「可折叠记忆」）。
     pub viewer_info_open: bool,
+    /// M6 P0-1：查看器滚轮行为。`false` = 缩放（默认，沿用 M4 手感），
+    /// `true` = 翻上一张/下一张。用户在设置页切换，重启保留。
+    pub viewer_scroll_page: bool,
     /// 窗口几何（x, y, w, h）。
     pub window: Option<[f32; 4]>,
     /// 栅格视图模式（默认方格 / 纵向瀑布流 / 横向瀑布流）。
@@ -143,6 +146,7 @@ impl Default for Preferences {
             tray: Vec::new(),
             viewer_bg: 0,
             viewer_info_open: true,
+            viewer_scroll_page: false,
             window: None,
             view_mode: ViewMode::default(),
             tags_sort: TagsSort::default(),

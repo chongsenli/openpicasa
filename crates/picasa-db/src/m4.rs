@@ -31,6 +31,10 @@ pub struct PhotoExif {
     pub f_number: Option<String>,
     pub exposure_time: Option<String>,
     pub iso: Option<String>,
+    /// 色彩空间（v10，`ExifSummary::color_space`）。
+    pub color_space: Option<String>,
+    /// GPS（v10，`ExifSummary::gps`，已是可读文本如 "31.23°N, 121.47°E"）。
+    pub gps: Option<String>,
     /// 0=未读 / 1=OK / 2=缺失或读取失败
     pub status: i64,
     pub error: Option<String>,
@@ -420,8 +424,8 @@ impl Db {
         self.conn.execute(
             "UPDATE photos SET camera_make=?1, camera_model=?2, lens_model=?3,
                     focal_length=?4, f_number=?5, exposure_time=?6, iso=?7,
-                    exif_status=?8, exif_error=?9
-             WHERE id=?10",
+                    color_space=?8, gps=?9, exif_status=?10, exif_error=?11
+             WHERE id=?12",
             params![
                 e.camera_make,
                 e.camera_model,
@@ -430,6 +434,8 @@ impl Db {
                 e.f_number,
                 e.exposure_time,
                 e.iso,
+                e.color_space,
+                e.gps,
                 e.status,
                 e.error,
                 photo_id
@@ -452,8 +458,8 @@ impl Db {
             let mut st = tx.prepare(
                 "UPDATE photos SET camera_make=?1, camera_model=?2, lens_model=?3,
                         focal_length=?4, f_number=?5, exposure_time=?6, iso=?7,
-                        exif_status=?8, exif_error=?9
-                 WHERE id=?10",
+                        color_space=?8, gps=?9, exif_status=?10, exif_error=?11
+                 WHERE id=?12",
             )?;
             for (id, e) in items {
                 n += st.execute(params![
@@ -464,6 +470,8 @@ impl Db {
                     e.f_number,
                     e.exposure_time,
                     e.iso,
+                    e.color_space,
+                    e.gps,
                     e.status,
                     e.error,
                     id
@@ -478,7 +486,7 @@ impl Db {
     pub fn photo_exif(&self, photo_id: i64) -> Result<PhotoExif> {
         let mut st = self.conn.prepare(
             "SELECT camera_make, camera_model, lens_model, focal_length, f_number,
-                    exposure_time, iso, exif_status, exif_error
+                    exposure_time, iso, color_space, gps, exif_status, exif_error
              FROM photos WHERE id = ?1",
         )?;
         st.query_row(params![photo_id], |r| {
@@ -490,8 +498,10 @@ impl Db {
                 f_number: r.get(4)?,
                 exposure_time: r.get(5)?,
                 iso: r.get(6)?,
-                status: r.get(7)?,
-                error: r.get(8)?,
+                color_space: r.get(7)?,
+                gps: r.get(8)?,
+                status: r.get(9)?,
+                error: r.get(10)?,
             })
         })
         .map_err(Into::into)

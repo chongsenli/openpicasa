@@ -52,6 +52,9 @@ use crate::theme::Theme;
 /// → 44 → 32。顶栏里的按钮/图标**不是**再写死 `+10` 的，统一走
 /// [`topbar_ctrl_top`] 求竖直居中，改这个常量就整排跟着走。
 pub const TOP_H: f32 = 32.0;
+
+/// 翻页模式下攒够这么多滚动像素才翻一张。
+const SCROLL_PAGE_STEP: f32 = 60.0;
 /// 底栏高度。同上，27 → 20（底栏只有一行 12px 文字，20 高仍留 4px 上下气口）。
 pub const STATUS_H: f32 = 20.0;
 
@@ -226,10 +229,7 @@ pub fn layout(rect: Rect, info_open: bool, compare: bool, dark: bool) -> StageLa
     );
     let canvas = Rect::from_min_max(
         pos2(card.left() + 18.0, card.top()),
-        pos2(
-            card.right() - 18.0,
-            card.bottom() - CANVAS_BOTTOM_STEP,
-        ),
+        pos2(card.right() - 18.0, card.bottom() - CANVAS_BOTTOM_STEP),
     );
     let main_pane = if compare {
         Rect::from_min_max(canvas.min, pos2(canvas.center().x - 4.0, canvas.bottom()))
@@ -380,7 +380,10 @@ fn top_tail(top: Rect) -> (f32, f32, f32) {
 /// 顶栏「照片信息」开关的矩形：右对齐到顶栏最右侧（内缩 8px）。
 pub fn info_toggle_rect(top: Rect) -> Rect {
     let (_, _, chip_left) = top_tail(top);
-    Rect::from_min_size(pos2(chip_left, topbar_ctrl_top(top, TB_CTRL_H)), vec2(TB_CHIP_W, TB_CTRL_H))
+    Rect::from_min_size(
+        pos2(chip_left, topbar_ctrl_top(top, TB_CTRL_H)),
+        vec2(TB_CHIP_W, TB_CTRL_H),
+    )
 }
 
 /// 顶栏文件名槽位（在缩放簇之后，最多 `TB_NAME_W` 宽；信息胶囊已右对齐到
@@ -459,6 +462,16 @@ pub struct Viewer {
     pub preview: Option<(egui::TextureId, Vec2)>,
     /// 已加载大图的照片 id（`None` = 还在等）
     pub loaded_id: Option<i64>,
+    /// 纹理相对原图的缩放比。`1.0` = 纹理就是原图像素（100% 名副其实）；
+    /// `< 1.0` = 超过安全上限被降采样，读数必须诚实标注。
+    pub tex_scale: f32,
+    /// 原图像素尺寸（降采样前）。用来写「已降采样自 W×H」。
+    pub original_size: (u32, u32),
+    /// M6 P0-1：滚轮行为。`false` = 缩放（默认），`true` = 翻页。
+    /// 由 app 每帧从 `prefs.viewer_scroll_page` 同步进来。
+    pub scroll_page: bool,
+    /// 翻页模式下累积的滚动量（触控板一下只有十几像素，攒够才翻）。
+    pub scroll_acc: f32,
     pub requested_id: Option<i64>,
     pub bg: Bg,
     pub info_open: bool,
@@ -497,6 +510,10 @@ impl Viewer {
             tex_size: Vec2::ZERO,
             preview: None,
             loaded_id: None,
+            tex_scale: 1.0,
+            original_size: (0, 0),
+            scroll_page: false,
+            scroll_acc: 0.0,
             requested_id: None,
             bg: Bg::Black,
             info_open: true,
@@ -525,17 +542,19 @@ impl Viewer {
         self.compare && self.compare_available(photo_count)
     }
 
-    /// 换页：重置缩放与平移，并丢掉上一张的纹理（避免「上一张残影」）。
+    /// 换页：重置缩放与平移。
+    ///
+    /// M6 P0-1：**保留上一张的纹理**直到新图到达，避免「翻页黑一帧」。
+    /// 旧纹理先顶着显示（比例可能跳一下），新图到了一秒替换。
+    /// 如果预取缓存命中，这一步甚至看不到中间态。
     pub fn jump_to(&mut self, index: usize) {
         self.index = index;
         self.zoom = 1.0;
         self.fit_pending = true;
         self.user_zoomed = false;
         self.pan = Vec2::ZERO;
-        self.tex = None;
-        self.tex_size = Vec2::ZERO;
+        // 纹理/尺寸/`loaded_id` 刻意不清：`loaded_id != 当前 id` 就是「旧图占位中」。
         self.preview = None;
-        self.loaded_id = None;
         self.requested_id = None;
         self.dims = None;
         self.exif = Default::default();
@@ -601,8 +620,71 @@ pub enum ViewerAction {
     ZoomActual,
 }
 
+/// 缩放读数文案（M6 P0-2：**读数不撒谎**）。
+///
+/// - 未手动缩放 / 正在适配 → 「适合」
+/// - 纹理未降采样 → 「100%」就是原图像素的 1:1，名副其实
+/// - 纹理被降采样 → 「100%」只是贴图的 1:1，必须标出降采样比例，
+///   否则就是把预览说成原图（用户裁决 A 方案的红线）
+pub fn zoom_readout(fit_pending: bool, user_zoomed: bool, zoom: f32, tex_scale: f32) -> String {
+    if fit_pending || !user_zoomed {
+        return "适合".to_string();
+    }
+    let pct = (zoom * 100.0).round() as i32;
+    if tex_scale < 0.999 && (zoom - 1.0).abs() < 0.001 {
+        format!("100% · 已降采样 {}%", (tex_scale * 100.0).round() as i32)
+    } else {
+        format!("{pct}%")
+    }
+}
+
 /// 打开/换页时确保大图已排队。
-pub fn ensure_loaded(viewer: &mut Viewer, row: &PhotoRow, service: &ThumbService) {
+/// 把索引库里的 EXIF 摘要翻译成「信息栏要显示的东西」（M6 P0-3）。
+///
+/// 纯函数：不碰文件、不碰 viewer，方便单测锁住「离线也能看、缺失不编造」。
+/// 返回 `(summary, 元数据状态文案)`。
+pub fn exif_view(
+    row: &PhotoRow,
+    exif: Option<&picasa_db::PhotoExif>,
+) -> (picasa_imaging::ExifSummary, String) {
+    let empty = picasa_imaging::ExifSummary::default();
+    match exif {
+        Some(e) if e.status == 1 => (
+            picasa_imaging::ExifSummary {
+                make: e.camera_make.clone(),
+                model: e.camera_model.clone(),
+                lens: e.lens_model.clone(),
+                focal_length: e.focal_length.clone(),
+                f_number: e.f_number.clone(),
+                exposure_time: e.exposure_time.clone(),
+                iso: e.iso.clone(),
+                // 日期走 `format_taken_date(row.eff_taken_at)`，这里只做「有没有」判定。
+                taken_at_text: row.taken_at.map(|_| String::new()),
+                color_space: e.color_space.clone(),
+                gps: e.gps.clone(),
+            },
+            "读取成功（索引库）".to_string(),
+        ),
+        Some(e) if e.status == 2 => (
+            empty,
+            e.error
+                .clone()
+                .unwrap_or_else(|| "EXIF 读取失败".to_string()),
+        ),
+        Some(_) => (empty, "未解析（下次回填补上）".to_string()),
+        None => (empty, "未入库".to_string()),
+    }
+}
+
+pub fn ensure_loaded(
+    viewer: &mut Viewer,
+    row: &PhotoRow,
+    service: &ThumbService,
+    exif: Option<&picasa_db::PhotoExif>,
+    // 索引模式为 false（只读库）；直读模式为 true——那些照片根本不在库里，
+    // 只能退回读文件（P0-3 的隔离：不要把「直读」也拖进索引路径）。
+    allow_probe: bool,
+) {
     if viewer.requested_id == Some(row.id) || viewer.loaded_id == Some(row.id) {
         return;
     }
@@ -612,37 +694,44 @@ pub fn ensure_loaded(viewer: &mut Viewer, row: &PhotoRow, service: &ThumbService
         path: row.abs_path(),
         kind: JobKind::Viewer,
     });
-    // EXIF 只读探测：100MB 的 EXIF 解析也就几毫秒，同步做即可（换页手感更稳）。
-    // M4-META-02/04：来源标签 + 读取状态，缺失就明说，不编造。
-    match picasa_imaging::probe(&row.abs_path()) {
-        Ok(probe) => {
-            viewer.exif = probe.summary;
-            viewer.dims = if probe.width > 0 {
-                Some((probe.width, probe.height))
-            } else {
-                None
-            };
-            viewer.taken_src = match row.taken_at_src {
-                0 => "EXIF 拍摄时间",
-                1 => "文件名",
-                _ => "文件修改时间",
+
+    // 尺寸优先用库里的宽高——离线、外接盘掉线也仍然能显示（P0-3）。
+    viewer.dims = match (row.width, row.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as u32, h as u32)),
+        _ => None,
+    };
+    viewer.taken_src = match row.taken_at_src {
+        0 => "EXIF 拍摄时间",
+        1 => "文件名",
+        _ => "文件修改时间",
+    }
+    .to_string();
+
+    // M6 P0-3：EXIF 从**索引库**读，不再在 UI 线程 probe 原图。
+    //
+    // 旧实现每次换页都同步 `probe(&row.abs_path())`：外接盘掉线/慢盘时
+    // 界面会卡住，离线也看不到已入库的参数。现在库里有就直接用，
+    // 库里的状态如实翻译成文案，不编造。
+    if exif.is_some() {
+        let (summary, status) = exif_view(row, exif);
+        viewer.exif = summary;
+        viewer.exif_status = status;
+    } else if allow_probe {
+        // 直读模式：库里没有这张，只能读原图；失败也如实说。
+        match picasa_imaging::probe(&row.abs_path()) {
+            Ok(p) => {
+                viewer.exif = p.summary;
+                if viewer.dims.is_none() && p.width > 0 {
+                    viewer.dims = Some((p.width, p.height));
+                }
+                viewer.exif_status = "读取成功（文件）".to_string();
             }
-            .to_string();
-            viewer.exif_status = if viewer.exif.make.is_none()
-                && viewer.exif.model.is_none()
-                && viewer.exif.taken_at_text.is_none()
-            {
-                "该文件没有 EXIF 信息".to_string()
-            } else {
-                "读取成功".to_string()
-            };
+            Err(e) => {
+                viewer.exif_status = format!("元数据读取失败（{e}）");
+            }
         }
-        Err(e) => {
-            viewer.exif = Default::default();
-            viewer.dims = None;
-            viewer.taken_src = "—".to_string();
-            viewer.exif_status = format!("元数据读取失败（{}）", e);
-        }
+    } else {
+        viewer.exif_status = "未入库".to_string();
     }
 }
 
@@ -920,14 +1009,26 @@ pub fn show(
         }
     }
 
-    // ---- 滚轮缩放（不叠加 ⌘+滚轮） ----
+    // ---- 滚轮：缩放（默认）或翻页（P0-1 可配） ----
     if has_focus {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll.abs() > 0.5 && !ui.input(|i| i.modifiers.shift) {
-            let factor = 1.0 + scroll * 0.0015;
-            viewer.zoom = (viewer.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
-            viewer.fit_pending = false;
-            viewer.user_zoomed = true;
+            if viewer.scroll_page {
+                // 触控板一下只有十几像素，攒够 SCROLL_PAGE_STEP 才翻一张。
+                viewer.scroll_acc += scroll;
+                if viewer.scroll_acc >= SCROLL_PAGE_STEP {
+                    viewer.scroll_acc = 0.0;
+                    action = Some(ViewerAction::Prev);
+                } else if viewer.scroll_acc <= -SCROLL_PAGE_STEP {
+                    viewer.scroll_acc = 0.0;
+                    action = Some(ViewerAction::Next);
+                }
+            } else {
+                let factor = 1.0 + scroll * 0.0015;
+                viewer.zoom = (viewer.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+                viewer.fit_pending = false;
+                viewer.user_zoomed = true;
+            }
         }
     }
 
@@ -1114,11 +1215,12 @@ fn draw_topbar(
     // 原型 `.zoom-readout`：− 与 + 之间夹当前缩放读数（「适合」或「120%」），
     // 只读、不可点，颜色比按钮淡一档。
     let readout = zoom_readout_rect(top);
-    let zoom_label = if viewer.fit_pending || !viewer.user_zoomed {
-        "适合".to_string()
-    } else {
-        format!("{}%", (viewer.zoom * 100.0).round() as i32)
-    };
+    let zoom_label = zoom_readout(
+        viewer.fit_pending,
+        viewer.user_zoomed,
+        viewer.zoom,
+        viewer.tex_scale,
+    );
     painter.with_clip_rect(readout).text(
         // 与 zoom_cell 的「适合/100%」同一套光学补偿，否则两个「适合」差 1px。
         pos2(
@@ -1350,7 +1452,10 @@ fn draw_caption(
     // V3：标题 + 日期 + 收藏/标签行，紧贴照片正下方。
     let title = display_title(row);
     painter.text(
-        pos2(caption.left() + CAPTION_PAD_X, caption.top() + CAPTION_PAD_Y),
+        pos2(
+            caption.left() + CAPTION_PAD_X,
+            caption.top() + CAPTION_PAD_Y,
+        ),
         Align2::LEFT_TOP,
         title,
         FontId::new(16.0, egui::FontFamily::Proportional),
@@ -2857,6 +2962,30 @@ fn draw_histogram(painter: &egui::Painter, bar: Rect, hist: &picasa_imaging::His
 }
 
 #[cfg(test)]
+mod m6_p0_viewer_readout_tests {
+    use super::zoom_readout;
+
+    /// 读数不许把「降采样的贴图 1:1」说成「原图 100%」。
+    #[test]
+    fn readout_is_honest_about_downsampling() {
+        // 未手动缩放 → 适合
+        assert_eq!(zoom_readout(true, false, 1.0, 1.0), "适合");
+        assert_eq!(zoom_readout(false, false, 0.5, 1.0), "适合");
+        // 纹理未降采样：100% 名副其实
+        assert_eq!(zoom_readout(false, true, 1.0, 1.0), "100%");
+        // 其他倍率正常显示
+        assert_eq!(zoom_readout(false, true, 2.0, 1.0), "200%");
+        // 纹理降采样到 50%：100% 必须带标注，不能撒谎
+        let s = zoom_readout(false, true, 1.0, 0.5);
+        assert!(s.starts_with("100%"), "{s}");
+        assert!(s.contains("已降采样"), "降采样必须标出来：{s}");
+        assert!(s.contains("50%"), "{s}");
+        // 降采样时非 100% 的倍率仍只报倍率
+        assert_eq!(zoom_readout(false, true, 2.0, 0.5), "200%");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use eframe::egui::Pos2;
@@ -3024,7 +3153,10 @@ mod tests {
     fn info_panel_has_no_backdrop_of_its_own() {
         let src = include_str!("viewer.rs");
         let start = src.find("fn draw_info_panel(").expect("信息栏绘制函数");
-        let end = src[start..].find("fn exposure_cell_rects(").expect("下一个函数") + start;
+        let end = src[start..]
+            .find("fn exposure_cell_rects(")
+            .expect("下一个函数")
+            + start;
         // 注释里会引用旧实现用的颜色名作为历史说明，只检查代码行。
         let code: String = src[start..end]
             .lines()
@@ -4469,4 +4601,3 @@ mod tests {
         assert_eq!(v.index, 1);
     }
 }
-

@@ -27,7 +27,7 @@ pub struct Migration {
 /// 因为它成文时代码停在 v2；本仓库在 M2.1 收尾时又落了 v3（`eff_taken_at`）与
 /// v4（待补缩略图索引）。**内容按规格做，版本号以下面的 `SCHEMA_VERSION` 为准**，
 /// 已登记进 `docs/06` §12.1 冲突表。
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// v1 · M1 最小集（02 §5.3）。
 ///
@@ -522,6 +522,18 @@ CREATE TABLE IF NOT EXISTS import_batch_members (
 ) WITHOUT ROWID;
 "#;
 
+/// v10：M6 P0-3 信息栏 EXIF 改读索引库。
+///
+/// v8 已把常用 EXIF 拍平成列，但查看器信息栏还缺两项（`ExifSummary` 里有、
+/// 库里没有），导致「离线也要能看全部参数」做不到：`color_space` 与 `gps`。
+/// 只加列不重写行（沿用 05 §4.5 迁移纪律），老照片的这两列为 NULL，
+/// 由下一次回填补上；回填前界面显示「—」而不是编造。
+pub const V10: &str = r#"
+-- ============================================================ v10：M6 信息栏离线 EXIF
+ALTER TABLE photos ADD COLUMN color_space TEXT;
+ALTER TABLE photos ADD COLUMN gps         TEXT;
+"#;
+
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -567,6 +579,11 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 9,
         name: "m43_index_identity_checkpoint",
         sql: V9,
+    },
+    Migration {
+        version: 10,
+        name: "m6_exif_offline",
+        sql: V10,
     },
 ];
 
