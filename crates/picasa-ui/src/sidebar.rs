@@ -807,23 +807,7 @@ fn favorites(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut Vec
             ctx.has_focus,
         );
         row.on_hover_text("直接读文件模式的照片数（不进索引库）");
-        // 出口：直读模式下隐藏了「所有照片」，这里给一条明确的回索引视图的路，
-        // 否则用户进了直读就出不来。
-        let back = fav_row(
-            ui,
-            &t,
-            "‹ 回到图库（索引）",
-            None,
-            Icon::Back,
-            false,
-            true,
-            ctx.has_focus,
-        );
-        let back_clicked = back.clicked();
-        back.on_hover_text("退出直接读文件模式，回到索引图库");
-        if back_clicked {
-            actions.push(SidebarAction::ShowView(View::All));
-        }
+        // 用户 2026-11-29：不要「回到图库」这一行 —— 直读时左栏只留当前目录。
         return;
     }
     // 星标与「所有照片」共用一份 `starred_only`：开着时只高亮星标，
