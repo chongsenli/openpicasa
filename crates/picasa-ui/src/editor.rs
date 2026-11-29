@@ -21,9 +21,32 @@ pub struct Editor {
     pub stack: EditStack,
     tex: Option<egui::TextureHandle>,
     tex_size: Vec2,
+    /// 未编辑的原图预览（按住空格对比用，S12）。
+    orig_tex: Option<egui::TextureHandle>,
+    orig_size: Vec2,
     /// 当前在底栏调的那一条指令下标。
     sel: Option<usize>,
     dirty: bool,
+    /// 「另存副本」的参数（长边像素上限 + 水印文字）。`None` = 不弹窗。
+    save_dialog: Option<SaveParams>,
+}
+
+/// 另存副本的参数（`docs/21` §P1：导出可缩放、可加文字水印）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaveParams {
+    /// 长边上限，0 = 原尺寸。
+    pub max_edge: u32,
+    /// 水印文字，空串 = 不画。
+    pub watermark: String,
+}
+
+impl Default for SaveParams {
+    fn default() -> Self {
+        Self {
+            max_edge: 0,
+            watermark: String::new(),
+        }
+    }
 }
 
 impl Editor {
@@ -35,8 +58,11 @@ impl Editor {
             stack: EditStack::new(),
             tex: None,
             tex_size: Vec2::ZERO,
+            orig_tex: None,
+            orig_size: Vec2::ZERO,
             sel: None,
             dirty: true,
+            save_dialog: None,
         }
     }
 
@@ -51,6 +77,10 @@ pub struct EditorOutput {
     pub close: bool,
     /// 另存副本：把全尺寸结果写到这个路径。
     pub save_as: Option<std::path::PathBuf>,
+    /// 另存副本的参数（长边上限 / 水印）。
+    pub save_params: Option<SaveParams>,
+    /// 批量：把当前这一组调整应用到选中照片，写出到这个目录。
+    pub batch_dir: Option<std::path::PathBuf>,
     /// 想提示一句话。
     pub toast: Option<String>,
 }
@@ -102,7 +132,12 @@ fn operation_groups() -> [(&'static str, &'static [EditOp]); 3] {
 }
 
 /// 画编辑台。返回需要 App 执行的动作（关窗 / 另存）。
-pub fn show(ui: &mut egui::Ui, ed: &mut Editor, theme: &Theme) -> EditorOutput {
+pub fn show(
+    ui: &mut egui::Ui,
+    ed: &mut Editor,
+    theme: &Theme,
+    batch_count: usize,
+) -> EditorOutput {
     let mut out = EditorOutput::default();
     let rect = ui.max_rect();
     let painter = ui.painter_at(rect);
@@ -138,6 +173,17 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, theme: &Theme) -> EditorOutput {
     let mut x = top.right() - 14.0;
     let save_r = Rect::from_min_size(pos2(x - 96.0, top.center().y - bh / 2.0), vec2(96.0, bh));
     x -= 96.0 + 8.0;
+    // 批量（`docs/21` §P1「多选后可对一组照片一起应用编辑」）：只在多选时出现。
+    let batch_r = (batch_count > 1).then(|| {
+        let r = Rect::from_min_size(
+            pos2(x - 128.0, top.center().y - bh / 2.0),
+            vec2(128.0, bh),
+        );
+        r
+    });
+    if batch_r.is_some() {
+        x -= 128.0 + 8.0;
+    }
     let reset_r = Rect::from_min_size(pos2(x - 52.0, top.center().y - bh / 2.0), vec2(52.0, bh));
     x -= 52.0 + 8.0;
     let redo_r = Rect::from_min_size(pos2(x - 52.0, top.center().y - bh / 2.0), vec2(52.0, bh));
@@ -195,6 +241,17 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, theme: &Theme) -> EditorOutput {
         ed.sel = None;
         ed.invalidate();
     }
+    if let Some(br) = batch_r {
+        let label = format!("应用到选中 {batch_count} 张…");
+        if btn(ui, &painter, br, &label, ed.stack.can_undo(), false, id.with("ed-batch")) {
+            if let Some(dir) = rfd::FileDialog::new()
+                .set_title("把这一组调整应用到选中的照片（结果写到这个目录）")
+                .pick_folder()
+            {
+                out.batch_dir = Some(dir);
+            }
+        }
+    }
     if btn(
         ui,
         &painter,
@@ -204,10 +261,8 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, theme: &Theme) -> EditorOutput {
         true,
         id.with("ed-save"),
     ) {
-        if let Some(path) = pick_save_path(&ed.name) {
-            out.save_as = Some(path);
-            out.toast = Some("写出一个新文件；原照片不动、目录不写".into());
-        }
+        // 先让用户定「长边上限 / 水印」，确认后才弹系统保存面板。
+        ed.save_dialog = Some(SaveParams::default());
     }
 
     // ---- 左栏操作列表 ----
@@ -292,20 +347,53 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, theme: &Theme) -> EditorOutput {
         ed.tex_size = vec2(w as f32, h as f32);
         ed.dirty = false;
     }
-    if let Some(tex) = ed.tex.as_ref() {
+    // 按住空格看原图（S12「修改前后对比 · 同一张」）：不松手就一直显示编辑前。
+    // 需要先有一张原图预览纹理；只在第一次按住时生成，之后复用。
+    let show_original =
+        ed.stack.can_undo() && ui.input(|i| i.key_down(egui::Key::Space));
+    if show_original && ed.orig_tex.is_none() {
+        let img = render_preview(&ed.src, &[], PREVIEW_MAX_EDGE);
+        let (w, h) = img.dimensions();
+        let color =
+            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+        ed.orig_tex = Some(ui.ctx().load_texture(
+            "editor-original",
+            color,
+            egui::TextureOptions::LINEAR,
+        ));
+        ed.orig_size = vec2(w as f32, h as f32);
+    }
+    let (tex_id, view_size) = if show_original {
+        (ed.orig_tex.as_ref().map(|t| t.id()), ed.orig_size)
+    } else {
+        (ed.tex.as_ref().map(|t| t.id()), ed.tex_size)
+    };
+    if let Some(tex) = tex_id {
         let avail = stage.shrink(20.0);
-        let s = (avail.width() / ed.tex_size.x.max(1.0))
-            .min(avail.height() / ed.tex_size.y.max(1.0))
+        let s = (avail.width() / view_size.x.max(1.0))
+            .min(avail.height() / view_size.y.max(1.0))
             .min(1.0);
-        let size = ed.tex_size * s;
+        let size = view_size * s;
         let img_rect = Rect::from_center_size(stage.center(), size);
         painter.rect_filled(img_rect.expand(1.0), 2.0, theme.placeholder_bg);
         painter.image(
-            tex.id(),
+            tex,
             img_rect,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        if show_original {
+            // 左上角挂个角标，避免误以为编辑丢了。
+            let tag = Rect::from_min_size(img_rect.min + vec2(8.0, 8.0), vec2(58.0, 20.0));
+            painter.rect_filled(tag, 4.0, Color32::from_black_alpha(150));
+            painter.text(
+                tag.center(),
+                egui::Align2::CENTER_CENTER,
+                "原图",
+                FontId::new(11.0, egui::FontFamily::Proportional),
+                Color32::WHITE,
+            );
+        }
     }
     // 原图/编辑后并排对比的入口说明（S12）：按住空格看原图。
     painter.text(
@@ -384,6 +472,59 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, theme: &Theme) -> EditorOutput {
         );
     }
 
+    // ---- 另存参数窗（长边 + 水印）----
+    if let Some(params) = ed.save_dialog.clone() {
+        let mut p = params;
+        let mut open = true;
+        let mut confirmed = false;
+        let mut cancelled = false;
+        egui::Window::new("另存副本")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ui.ctx(), |ui| {
+                ui.label("原照片不改动，结果写到新文件。");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("长边上限");
+                    ui.add(
+                        egui::DragValue::new(&mut p.max_edge)
+                            .range(0..=16384)
+                            .speed(16.0),
+                    );
+                    ui.label("px（0 = 原尺寸）");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("水印文字");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut p.watermark)
+                            .hint_text("留空则不加")
+                            .desired_width(180.0),
+                    );
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("取消").clicked() {
+                        cancelled = true;
+                    }
+                    if ui.button("选择位置并保存…").clicked() {
+                        confirmed = true;
+                    }
+                });
+            });
+        if open {
+            open = !cancelled && !confirmed;
+        }
+        ed.save_dialog = if open { Some(p.clone()) } else { None };
+        if confirmed {
+            if let Some(path) = pick_save_path(&ed.name) {
+                out.save_as = Some(path);
+                out.save_params = Some(p);
+                out.toast = Some("写出一个新文件；原照片不动、目录不写".into());
+            }
+        }
+    }
+
     out
 }
 
@@ -408,13 +549,178 @@ fn pick_save_path(name: &str) -> Option<std::path::PathBuf> {
         .save_file()
 }
 
+/// 批量导出：把同一组调整应用到一张照片，写到目标目录。
+///
+/// 文件名 `{原名词干}-编辑.{ext}`；**不覆盖**已存在的同名文件，重名就加序号。
+pub fn batch_one(
+    src_path: &std::path::Path,
+    ops: &[EditOp],
+    dir: &std::path::Path,
+    params: &SaveParams,
+) -> Result<std::path::PathBuf, String> {
+    let img = picasa_imaging::decode_oriented(src_path)
+        .map_err(|e| format!("解不开：{e}"))?;
+    let stem = src_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "photo".into());
+    let ext = src_path
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| "jpg".into());
+    let ext = if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "tif" | "tiff" | "bmp") {
+        ext
+    } else {
+        "png".into()
+    };
+    let mut path = dir.join(format!("{stem}-编辑.{ext}"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem}-编辑-{n}.{ext}"));
+        n += 1;
+        if n > 999 {
+            return Err("同名文件太多".into());
+        }
+    }
+    save_result(&img, ops, &path, params, None)?;
+    Ok(path)
+}
+
+/// 水印的文字位图（alpha 通道），由 egui 的字体图集光栅化而来。
+///
+/// 不引额外的字体光栅库：egui 已经把用到的字形画进了它的图集，
+/// 这里按 `Galley` 给的 uv/glyph 位置把 alpha 拷出来即可。
+pub struct Watermark {
+    pub width: usize,
+    pub height: usize,
+    /// 单通道 alpha，`width * height`。
+    pub alpha: Vec<u8>,
+}
+
+impl Watermark {
+    pub fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0 || self.alpha.iter().all(|a| *a == 0)
+    }
+}
+
+/// 用当前 egui 上下文的字体把文字光栅化成 alpha 位图。
+pub fn rasterize_text(ctx: &egui::Context, text: &str, px: f32) -> Watermark {
+    if text.trim().is_empty() {
+        return Watermark {
+            width: 0,
+            height: 0,
+            alpha: Vec::new(),
+        };
+    }
+    let galley = ctx.fonts_mut(|f| {
+        f.layout_no_wrap(
+            text.to_owned(),
+            FontId::new(px, egui::FontFamily::Proportional),
+            Color32::WHITE,
+        )
+    });
+    let size = galley.size();
+    let w = (size.x.ceil() as usize).max(1);
+    let h = (size.y.ceil() as usize).max(1);
+    let mut alpha = vec![0u8; w * h];
+    let atlas = ctx.fonts(|f| f.image());
+    let aw = atlas.size[0];
+    for row in &galley.rows {
+        for g in &row.glyphs {
+            let uw = g.uv_rect.max[0].saturating_sub(g.uv_rect.min[0]) as usize;
+            let uh = g.uv_rect.max[1].saturating_sub(g.uv_rect.min[1]) as usize;
+            if uw == 0 || uh == 0 {
+                continue;
+            }
+            let ox = (g.pos.x + g.uv_rect.offset.x).round() as isize;
+            let oy = (g.pos.y + g.uv_rect.offset.y).round() as isize;
+            for yy in 0..uh {
+                let ty = oy + yy as isize;
+                if ty < 0 || ty as usize >= h {
+                    continue;
+                }
+                for xx in 0..uw {
+                    let tx = ox + xx as isize;
+                    if tx < 0 || tx as usize >= w {
+                        continue;
+                    }
+                    let sx = g.uv_rect.min[0] as usize + xx;
+                    let sy = g.uv_rect.min[1] as usize + yy;
+                    if sx >= aw || sy >= atlas.size[1] {
+                        continue;
+                    }
+                    let px_i = atlas.pixels[sy * aw + sx];
+                    // 图集里字形是白色 + alpha，取 a 通道即可。
+                    let a = px_i.a();
+                    let idx = ty as usize * w + tx as usize;
+                    alpha[idx] = alpha[idx].max(a);
+                }
+            }
+        }
+    }
+    Watermark {
+        width: w,
+        height: h,
+        alpha,
+    }
+}
+
+/// 把水印贴到右下角（半透明白字 + 一点点投影，压在浅背景上也看得见）。
+fn stamp_watermark(img: &mut image::RgbaImage, wm: &Watermark) {
+    if wm.is_empty() {
+        return;
+    }
+    let (iw, ih) = img.dimensions();
+    let margin = (iw.min(ih) as f32 * 0.03).max(8.0) as i32;
+    let x0 = iw as i32 - wm.width as i32 - margin;
+    let y0 = ih as i32 - wm.height as i32 - margin;
+    for y in 0..wm.height {
+        for x in 0..wm.width {
+            let a = wm.alpha[y * wm.width + x];
+            if a == 0 {
+                continue;
+            }
+            for (dx, dy, mul) in [(-1i32, 1i32, 90u16), (0, 0, 220u16)] {
+                let px = x0 + x as i32 + dx;
+                let py = y0 + y as i32 + dy;
+                if px < 0 || py < 0 || px >= iw as i32 || py >= ih as i32 {
+                    continue;
+                }
+                let p = img.get_pixel_mut(px as u32, py as u32);
+                let a = (u16::from(a) * mul / 255) as u8;
+                let inv = 255 - a as u32;
+                let target = if mul == 90 { 0u8 } else { 255u8 };
+                for c in 0..3 {
+                    p[c] = ((u32::from(p[c]) * inv + u32::from(target) * a as u32) / 255) as u8;
+                }
+            }
+        }
+    }
+}
+
 /// 把全尺寸结果写成文件。**只写调用方给的路径**，不碰原目录。
 pub fn save_result(
     src: &image::RgbaImage,
     ops: &[EditOp],
     path: &std::path::Path,
+    params: &SaveParams,
+    watermark: Option<&Watermark>,
 ) -> Result<(), String> {
-    let img = apply_all(src, ops);
+    let mut img = apply_all(src, ops);
+    // 缩放（`docs/21` §P1：导出可缩放）：只缩不放。
+    if params.max_edge > 0 {
+        let (w, h) = img.dimensions();
+        let long = w.max(h);
+        if long > params.max_edge {
+            let s = params.max_edge as f32 / long as f32;
+            let nw = ((w as f32 * s).round() as u32).max(1);
+            let nh = ((h as f32 * s).round() as u32).max(1);
+            img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Lanczos3);
+        }
+    }
+    if let Some(wm) = watermark {
+        stamp_watermark(&mut img, wm);
+    }
     let ext = path
         .extension()
         .map(|s| s.to_string_lossy().to_lowercase())
@@ -465,6 +771,56 @@ mod tests {
         // 旋转/翻转在基本修正里
         assert!(names.contains(&"向右旋转 90°"));
         assert!(names.contains(&"水平翻转"));
+    }
+
+    #[test]
+    fn save_params_default_keeps_original_size_without_watermark() {
+        let p = SaveParams::default();
+        assert_eq!(p.max_edge, 0, "0 = 原尺寸");
+        assert!(p.watermark.is_empty(), "默认不加水印");
+    }
+
+    #[test]
+    fn save_result_scales_down_and_never_up() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut img = image::RgbaImage::new(400, 200);
+        for px in img.pixels_mut() {
+            *px = image::Rgba([10, 20, 30, 255]);
+        }
+        // 长边 400 → 限 200：等比缩到 200×100
+        let path = dir.path().join("a.png");
+        let params = SaveParams {
+            max_edge: 200,
+            watermark: String::new(),
+        };
+        save_result(&img, &[], &path, &params, None).unwrap();
+        let out = image::open(&path).unwrap().to_rgba8();
+        assert_eq!(out.dimensions(), (200, 100));
+
+        // 限 4096（比原图大）：不放大小图
+        let path2 = dir.path().join("b.png");
+        let params2 = SaveParams {
+            max_edge: 4096,
+            watermark: String::new(),
+        };
+        save_result(&img, &[], &path2, &params2, None).unwrap();
+        let out2 = image::open(&path2).unwrap().to_rgba8();
+        assert_eq!(out2.dimensions(), (400, 200));
+    }
+
+    #[test]
+    fn stamp_watermark_touches_only_the_corner() {
+        let mut img = image::RgbaImage::from_pixel(200, 100, image::Rgba([0, 0, 0, 255]));
+        let wm = Watermark {
+            width: 20,
+            height: 10,
+            alpha: vec![255; 200],
+        };
+        stamp_watermark(&mut img, &wm);
+        // 左上角没被碰
+        assert_eq!(img.get_pixel(1, 1), &image::Rgba([0, 0, 0, 255]));
+        // 右下角出现白字
+        assert!(img.pixels().any(|p| p[0] > 200), "右下角应有水印像素");
     }
 
     #[test]

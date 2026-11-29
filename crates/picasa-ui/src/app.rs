@@ -4274,16 +4274,27 @@ impl OpenPicasaApp {
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
-        let out = crate::editor::show(ui, ed, &theme);
+        let batch_count = self.lib.selection.len().max(1);
+        let out = crate::editor::show(ui, ed, &theme, batch_count);
 
         // 另存副本：全尺寸重放指令后写到**用户刚选的路径**，原文件与照片目录都不写
         //（`21` §P1 保存口径 / R-1「照片目录零写入」）。
         if let Some(path) = out.save_as {
-            let (src, ops) = match self.editor.as_ref() {
-                Some(ed) => (ed.src.clone(), ed.stack.ops().to_vec()),
+            let params = out.save_params.clone().unwrap_or_default();
+            let (src, ops, wm) = match self.editor.as_ref() {
+                Some(ed) => {
+                    // 水印在导出这一刻才光栅化（尺寸跟着成品走）。
+                    let wm = if params.watermark.trim().is_empty() {
+                        None
+                    } else {
+                        let px = (ed.src.width().min(ed.src.height()) as f32 * 0.045).max(14.0);
+                        Some(crate::editor::rasterize_text(ui.ctx(), &params.watermark, px))
+                    };
+                    (ed.src.clone(), ed.stack.ops().to_vec(), wm)
+                }
                 None => return,
             };
-            match crate::editor::save_result(&src, &ops, &path) {
+            match crate::editor::save_result(&src, &ops, &path, &params, wm.as_ref()) {
                 Ok(()) => {
                     let name = path
                         .file_name()
@@ -4293,6 +4304,36 @@ impl OpenPicasaApp {
                 }
                 Err(e) => self.lib.toast = Some((e, 4.0)),
             }
+        }
+        // 批量：把当前这一组调整应用到选中的每张（结果写到用户选的目录）。
+        if let Some(dir) = out.batch_dir {
+            let ops = match self.editor.as_ref() {
+                Some(ed) => ed.stack.ops().to_vec(),
+                None => return,
+            };
+            let params = out.save_params.clone().unwrap_or_default();
+            let paths: Vec<std::path::PathBuf> = self
+                .lib
+                .photos
+                .iter()
+                .filter(|p| self.lib.selection.contains(&p.id))
+                .map(|p| p.abs_path())
+                .collect();
+            let mut ok = 0usize;
+            let mut err: Option<String> = None;
+            for p in &paths {
+                match crate::editor::batch_one(p, &ops, &dir, &params) {
+                    Ok(_) => ok += 1,
+                    Err(e) => {
+                        err = Some(format!("{}：{e}", p.display()));
+                        break;
+                    }
+                }
+            }
+            self.lib.toast = Some(match err {
+                None => (format!("已写出 {ok} 张到所选目录"), 3.0),
+                Some(e) => (format!("批量导出中断（已写 {ok} 张）· {e}"), 5.0),
+            });
         }
         if let Some(msg) = out.toast {
             tracing::info!(msg = %msg, "编辑台");
