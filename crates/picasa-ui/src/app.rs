@@ -5311,6 +5311,19 @@ impl OpenPicasaApp {
             .collect()
     }
 
+    /// 进入某个根的直读浏览：载入文件系统照片列表 + 收起查看器 + 重置滚动。
+    fn enter_direct_for_root(&mut self, root: &std::path::Path) {
+        if let Err(e) = self.lib.enter_direct_root(root) {
+            tracing::warn!(error = %e, "进入直接读文件模式失败");
+            self.lib.toast = Some(("无法读取该文件夹".into(), 4.0));
+            return;
+        }
+        self.sidebar_groups_dirty = true;
+        self.restore_scroll = Some(0.0);
+        self.viewer = None;
+        tracing::info!(root = %root.display(), photos = self.lib.photos.len(), "直读浏览已载入");
+    }
+
     /// 某个文件夹路径是否落在「直接读文件」根下；是则返回该根的规范路径。
     fn find_direct_root_for(&self, path: &str) -> Option<String> {
         let roots = self.lib.root_paths();
@@ -5341,10 +5354,24 @@ impl OpenPicasaApp {
             .unwrap_or_default();
         let intake = picasa_core::root_intake::classify(&wanted, &existing);
         if intake.skips_insert() {
-            // 已经关注过：不插第二行，但仍然重扫一次（用户点它多半是想刷新）。
-            tracing::info!(dir = %wanted, "重复添加已关注的根，复用既有行");
-            self.lib.toast = Some(("这个文件夹已经在图库里，正在重新索引".into(), 3.0));
-            self.index.enqueue_scan(&[dir]);
+            // 已经关注过：不插第二行。M6：尊重本次二选一——
+            // 选「直接读文件」则把该根切成直读模式并立刻进入浏览（不扫描）；
+            // 选「先索引」才重扫一次（用户点它多半是想刷新，M5 既有语义）。
+            tracing::info!(dir = %wanted, direct, "重复添加已关注的根，复用既有行");
+            if direct {
+                if let Ok(db) = self.lib.db() {
+                    let _ = db.set_setting_raw(&format!("m6_direct_root:{wanted}"), Some("1"));
+                }
+                self.enter_direct_for_root(&dir);
+                self.lib.toast = Some(("已在图库里，已切换为直接读文件并打开".into(), 3.0));
+            } else {
+                // 从直读切回索引：清标记，避免下次点击又进直读。
+                if let Ok(db) = self.lib.db() {
+                    let _ = db.set_setting_raw(&format!("m6_direct_root:{wanted}"), None);
+                }
+                self.lib.toast = Some(("这个文件夹已经在图库里，正在重新索引".into(), 3.0));
+                self.index.enqueue_scan(&[dir]);
+            }
             return;
         }
         self.lib.add_root(&dir);
@@ -5357,9 +5384,12 @@ impl OpenPicasaApp {
             // M6：直接读文件模式——登记 root 但不扫描，浏览改走文件系统。
             // 用 settings 标记持久化（与 m43_import_hidden_* 同范式，不迁 schema）。
             if let Ok(db) = self.lib.db() {
-                let _ = db.set_setting_raw(&format!("m6_direct_root:{}", wanted), Some("1"));
+                let _ = db.set_setting_raw(&format!("m6_direct_root:{wanted}"), Some("1"));
             }
             tracing::info!(dir = %wanted, "新根以「直接读文件」模式登记（不建索引）");
+            // 添加完立刻进入直读浏览——否则用户还停在空的「所有照片」，
+            // 会以为「选了不建索引就不展示图片」。
+            self.enter_direct_for_root(&dir);
         }
         // 父子重叠不会让照片重复计数（同一文件只有一行），但树里会同批照片出现两次。
         // 明确说出来，避免用户之后误以为「移除一个根为什么另一个也少了照片」。

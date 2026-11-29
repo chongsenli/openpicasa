@@ -864,6 +864,12 @@ impl Library {
                 .filter
                 .as_ref()
                 .is_some_and(|f| f.starred_only || f.taken_range.is_some());
+        // M6 P0：点「所有照片 / 最近更改 / 任一文件夹」都表示离开直读模式，
+        // 回到索引图库。`OpenFolder` 分支会先清 direct_root 再 set_view，这里
+        // 是另一条入口（顶栏/其它 action 直接调 set_view）的兜底。
+        if self.direct_root.is_some() {
+            self.direct_root = None;
+        }
         if self.view == view && !reset_all {
             return Ok(());
         }
