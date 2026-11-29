@@ -42,7 +42,11 @@ pub use datasource::{
     Cursor, DataSource, GroupBound, IN_LIST_MAX, RANGE_MAX, ROW_WINDOW_SCREENS, Scope,
 };
 pub use dims::{DimsProgress, DimsService};
-pub use direct::{DirectSource, DirectTreeNode, list_direct_photos, list_direct_photos_cancellable, list_direct_subdirs};
+pub use direct::{
+    DirectSource, DirectTreeNode, list_direct_photos, list_direct_photos_cancellable,
+    list_direct_subdirs, count_images_recursive, scan_direct_streaming, StreamBatch, DEFAULT_DIRECT_DEPTH,
+    MAX_DIRECT_PHOTOS, STREAM_BATCH,
+};
 pub use texbudget::{
     MEM_HARD_LIMIT_MB, MEM_SOFT_LIMIT_MB, MemGuard, MemPressure, TextureBudget,
     texture_cache_budget_mb,

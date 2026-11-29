@@ -836,6 +836,37 @@ impl Library {
         self.reload_photos()
     }
 
+    /// 流式扫描的一批照片到达：追加到列表并按当前排序键重排。
+    ///
+    /// 不用 `set_direct_photos` 覆盖——那是最后收尾用的；流式阶段每批只是新增，
+    /// 覆盖会把上一批抹掉。排序在每次追加后重做一次（几万张也只要几毫秒）。
+    pub fn append_direct_photos(&mut self, rows: Vec<PhotoRow>) {
+        if rows.is_empty() {
+            return;
+        }
+        self.photos.extend(rows);
+        self.sort_direct_photos();
+        self.photos_total = self.photos.len();
+        self.photos_complete = true;
+        self.photos_rev = self.photos_rev.wrapping_add(1);
+    }
+
+    /// 按当前排序键给直读列表排序（与索引路径同口径：名称 / 修改时间）。
+    fn sort_direct_photos(&mut self) {
+        let key = self.sort.key;
+        let desc = self.sort.descending;
+        self.photos.sort_by(|a, b| {
+            let ord = match key {
+                SortKey::Name => a.name.cmp(&b.name).then(a.folder_path.cmp(&b.folder_path)),
+                _ => a
+                    .eff_taken_at
+                    .cmp(&b.eff_taken_at)
+                    .then(a.name.cmp(&b.name)),
+            };
+            if desc { ord.reverse() } else { ord }
+        });
+    }
+
     /// 后台直读扫描完成：把照片列表换成结果（UI 线程调用）。
     pub fn set_direct_photos(&mut self, rows: Vec<PhotoRow>) {
         self.photos_total = rows.len();

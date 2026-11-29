@@ -1101,7 +1101,8 @@ fn direct_tree_ui(
     // 名称（行名点击 = 进入该目录）。箭头热区已单独 interact，不会重叠误触。
     // 右侧留出「文件」标签的位置，长名不会压到标签。
     let text_x = icon_rect.right() + 7.0;
-    let label_w = SOURCE_TAG_W;
+    // 右侧要给「数量 + 标签」留位置，长名先截断。
+    let label_w = SOURCE_TAG_W + 8.0 + 46.0;
     let text_color = if active { t.row_selected_text } else { t.text_primary };
     let name_rect = Rect::from_min_max(
         pos2(text_x, rect.top()),
@@ -1114,7 +1115,27 @@ fn direct_tree_ui(
         FontId::new(sidebar_row_font_size(&t), egui::FontFamily::Proportional),
         text_color,
     );
-    // M6：直读树里的每个文件夹都是「读文件」，画统一的来源标签，
+    // M6：行尾依次是「图片数量」和「文件」来源标签。
+    // 数量在标签左侧，右对齐；0 张也显示（让用户知道这个子目录是空的）。
+    let count_rect = Rect::from_min_max(
+        pos2(rect.right() - 14.0 - SOURCE_TAG_W - 8.0 - 46.0, rect.top()),
+        pos2(rect.right() - 14.0 - SOURCE_TAG_W - 8.0, rect.bottom()),
+    );
+    painter.text(
+        pos2(count_rect.right(), rect.center().y + count_center_nudge(&t)),
+        Align2::RIGHT_CENTER,
+        node.photo_count.to_string(),
+        FontId::new(
+            sidebar_count_font_size(&t),
+            egui::FontFamily::Proportional,
+        ),
+        if active {
+            t.row_selected_text.gamma_multiply(0.75)
+        } else {
+            t.sidebar_section_text
+        },
+    );
+    // 直读树里的每个文件夹都是「读文件」，画统一的来源标签，
     // 与 DB 树（读索引）一眼可分。
     draw_source_tag(&painter, rect, t.warn, "文件", active, &t);
     if resp.clicked() && !chev_clicked {

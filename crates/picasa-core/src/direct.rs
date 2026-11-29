@@ -31,10 +31,14 @@ use crate::paths;
 /// 大小写不敏感；不在此列的扩展名不进直读列表（不做魔法嗅探，留给后台解码）。
 /// 直读最多列多少张（防止 160GB 盘无限递归拖慢界面）。
 /// 到达上限即停，并在返回的 `DirectScan` 里标记 `truncated`。
-pub const MAX_DIRECT_PHOTOS: usize = 5_000;
-/// 直读默认递归深度：0 = 只当前目录，1 = 当前 + 一层子目录。
-/// 顶层通常就是用户想看的那一组；更深的目录让用户在「导入」时选那个子目录。
-pub const DEFAULT_DIRECT_DEPTH: u32 = 1;
+pub const MAX_DIRECT_PHOTOS: usize = 20_000;
+/// 直读默认递归深度：**全树**（用户 2026-11-29 要求「扫描所有子文件夹」）。
+///
+/// 大目录会扫很久，所以扫描必须流式出图（见 [`scan_direct_streaming`]），
+/// 不能等扫完才显示，否则用户要盯着空网格等好几秒。
+pub const DEFAULT_DIRECT_DEPTH: u32 = u32::MAX;
+/// 流式扫描每批回传的张数。小到能"边扫边看"，大到不至于让通道刷屏。
+pub const STREAM_BATCH: usize = 300;
 
 /// 直读照片的稳定 id：由**绝对路径哈希**得出（恒为负数）。
 ///
@@ -113,6 +117,8 @@ pub struct DirectTreeNode {
     pub children: Option<Vec<DirectTreeNode>>,
     /// 是否展开。收起时不画 children，但保留已加载数据（再展开无需重读）。
     pub expanded: bool,
+    /// 该目录（含子树）里本次扫描到的图片数。流式扫描过程中会持续增长。
+    pub photo_count: u32,
 }
 
 impl DirectTreeNode {
@@ -124,6 +130,7 @@ impl DirectTreeNode {
             depth,
             children: None,
             expanded: false,
+            photo_count: 0,
         }
     }
 
@@ -132,15 +139,17 @@ impl DirectTreeNode {
     /// **保留原始路径字节**，不做 NFC 归一化：节点路径会原样喂给 `read_dir`
     /// 继续下钻，而归一化后的字节在 macOS 上可能与磁盘上的目录名不同
     /// （emoji + 变体选择符、NFD 组合字符都会中招），导致子目录读不出来。
-    pub fn set_children(&mut self, subs: Vec<(String, std::path::PathBuf, bool)>) {
+    pub fn set_children(&mut self, subs: Vec<(String, std::path::PathBuf, u32)>) {
         self.children = Some(
             subs.into_iter()
-                .map(|(name, path, _)| {
-                    DirectTreeNode::new(
+                .map(|(name, path, count)| {
+                    let mut n = DirectTreeNode::new(
                         path.to_string_lossy().to_string(),
                         name,
                         self.depth + 1,
-                    )
+                    );
+                    n.photo_count = count;
+                    n
                 })
                 .collect(),
         );
@@ -179,6 +188,169 @@ pub fn list_direct_photos_cancellable(
     cancel: impl Fn() -> bool,
 ) -> DirectScan {
     scan_direct(root, sort, DEFAULT_DIRECT_DEPTH, MAX_DIRECT_PHOTOS, cancel)
+}
+
+/// 流式扫描的一批回调载荷。
+pub struct StreamBatch {
+    /// 本批照片（**未排序**，调用方合并后统一排序）。
+    pub rows: Vec<PhotoRow>,
+    /// 本批的「目录 → 张数」增量（用于左栏树旁的计数）。
+    pub dir_counts: Vec<(std::path::PathBuf, u32)>,
+}
+
+/// 文件记录 + 元数据（内部用）。
+type FileMeta = (PathBuf, fs::Metadata);
+
+/// 把一批 `FileMeta` 变成 `PhotoRow`。
+fn make_rows(files: Vec<FileMeta>) -> Vec<PhotoRow> {
+    files
+        .into_iter()
+        .map(|(path, meta)| {
+            let mtime_s = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            PhotoRow {
+                id: stable_photo_id(&path),
+                folder_id: 0,
+                folder_path: paths::canonical_string(path.parent().unwrap_or(Path::new("/"))),
+                name: path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                size_bytes: meta.len() as i64,
+                mtime_ns: mtime_s.saturating_mul(1_000_000_000),
+                width: None,
+                height: None,
+                orientation: None,
+                taken_at: None,
+                taken_at_src: 2,
+                thumb_state: ThumbState::Pending as i64,
+                decoder_ver: 0,
+                eff_taken_at: mtime_s,
+                starred: false,
+            }
+        })
+        .collect()
+}
+
+/// 流式扫描：边扫边把照片分批回调出去，扫完返回顶层子目录清单。
+///
+/// 大目录（实机 `Pictures` 6.9 秒 / 上万张、全树递归更久）必须这样：
+/// 等扫完再显示会让用户盯着空网格等好几秒。`on_batch` 在**扫描线程**里调用。
+#[allow(clippy::too_many_arguments)]
+pub fn scan_direct_streaming(
+    root: &Path,
+    max_depth: u32,
+    max_photos: usize,
+    cancel: impl Fn() -> bool,
+    on_batch: impl FnMut(StreamBatch),
+) -> DirectScan {
+    let mut st = WalkState {
+        pend: Vec::new(),
+        batch_counts: std::collections::HashMap::new(),
+        top_subdirs: Vec::new(),
+        total: 0,
+        truncated: false,
+        max_photos,
+        max_depth,
+        on_batch,
+    };
+    walk_stream(root, root, 0, &cancel, &mut st);
+    st.flush();
+
+    let mut top_subdirs = st.top_subdirs;
+    top_subdirs.sort_by(|a, b| a.0.cmp(&b.0));
+    DirectScan {
+        rows: Vec::new(), // 照片已全部经批次送出
+        truncated: st.truncated,
+        top_subdirs,
+    }
+}
+
+/// 流式遍历的可变状态（把一长串参数收成一个结构体）。
+struct WalkState<F: FnMut(StreamBatch)> {
+    pend: Vec<FileMeta>,
+    batch_counts: std::collections::HashMap<PathBuf, u32>,
+    top_subdirs: Vec<(String, PathBuf)>,
+    total: usize,
+    truncated: bool,
+    max_photos: usize,
+    max_depth: u32,
+    on_batch: F,
+}
+
+impl<F: FnMut(StreamBatch)> WalkState<F> {
+    /// 把已攒够的一批送出去（不足一批也会送，调用方在扫完时调一次）。
+    fn flush(&mut self) {
+        if self.pend.is_empty() {
+            return;
+        }
+        let files = std::mem::take(&mut self.pend);
+        let counts: Vec<(PathBuf, u32)> = self.batch_counts.drain().collect();
+        (self.on_batch)(StreamBatch {
+            rows: make_rows(files),
+            dir_counts: counts,
+        });
+    }
+}
+
+fn walk_stream(
+    dir: &Path,
+    _root: &Path,
+    depth: u32,
+    cancel: &impl Fn() -> bool,
+    st: &mut WalkState<impl FnMut(StreamBatch)>,
+) {
+    if cancel() || st.truncated {
+        return;
+    }
+    if st.total >= st.max_photos {
+        st.truncated = true;
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        // 子目录读不了（权限 / 离线卷）时跳过整棵子树。
+        return;
+    };
+    for (i, entry) in rd.flatten().enumerate() {
+        if i % 256 == 0 && cancel() {
+            return;
+        }
+        if st.total >= st.max_photos {
+            st.truncated = true;
+            return;
+        }
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            // 顶层子目录：记真实路径（DirEntry 给的，不做归一化），供树导航。
+            if depth == 0 {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if !name.starts_with('.') {
+                    st.top_subdirs.push((name, path.clone()));
+                }
+            }
+            if depth < st.max_depth {
+                walk_stream(&path, _root, depth + 1, cancel, st);
+            }
+        } else if ft.is_file()
+            && is_image_file(&path)
+            && let Ok(meta) = entry.metadata()
+        {
+            *st.batch_counts.entry(dir.to_path_buf()).or_insert(0) += 1;
+            st.pend.push((path, meta));
+            st.total += 1;
+            if st.pend.len() >= STREAM_BATCH {
+                st.flush();
+            }
+        }
+    }
 }
 
 /// 实际扫描实现（带深度/数量上限）。返回 `DirectScan` 而不是 Result：
@@ -304,11 +476,39 @@ fn collect_images(
     }
 }
 
-/// 列出一个目录下的一层子目录（名称 + 绝对路径 + 是否有更深子目录）。
+/// 递归统计一个目录**子树**里的图片总数（只按扩展名判断，不 stat）。
+///
+/// 左栏树旁显示的是「点进去会看到多少张」，所以必须含子树：
+/// 只数直接子文件会偏小（实机 `美女` 直接 3706、含子树 5000+）。
+/// `cap` 防止超大目录把后台线程占太久。
+pub fn count_images_recursive(dir: &Path, cap: usize) -> u32 {
+    fn walk(dir: &Path, cap: usize, total: &mut u32) {
+        if *total as usize >= cap {
+            return;
+        }
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            if *total as usize >= cap {
+                return;
+            }
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => walk(&p, cap, total),
+                Ok(t) if t.is_file() && is_image_file(&p) => *total += 1,
+                _ => {}
+            }
+        }
+    }
+    let mut total = 0;
+    walk(dir, cap, &mut total);
+    total
+}
+
+/// 列出一个目录下的一层子目录（名称 + 绝对路径 + **该子目录树的图片总数**）。
 ///
 /// 只 `read_dir` 当前层、**不 stat 每个子目录里的文件**，因此即使 160GB 盘
 /// 也是毫秒级。用于直读模式下左栏的文件夹树导航（点一层进一层）。
-pub fn list_direct_subdirs(dir: &Path) -> std::io::Result<Vec<(String, PathBuf, bool)>> {
+pub fn list_direct_subdirs(dir: &Path) -> std::io::Result<Vec<(String, PathBuf, u32)>> {
     let mut out = Vec::new();
     let rd = match fs::read_dir(dir) {
         Ok(rd) => rd,
@@ -327,9 +527,9 @@ pub fn list_direct_subdirs(dir: &Path) -> std::io::Result<Vec<(String, PathBuf, 
         if name.starts_with('.') {
             continue;
         }
-        // 不探测 has_children：每个子目录都 read_dir 一次，在慢盘上
-        // 11 个子目录就是 6 秒。展开箭头改由「点进去后有没有子目录」决定。
-        out.push((name, path, false));
+        // 子树图片总数：和「点进去看到的张数」一致（上限防止超大目录卡住）。
+        let count = count_images_recursive(&path, MAX_DIRECT_PHOTOS);
+        out.push((name, path, count));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
