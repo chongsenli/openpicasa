@@ -489,6 +489,11 @@ pub struct Viewer {
     pub compare_tex: Option<(i64, TextureHandle, Vec2)>,
     /// 已排队等待的比较图 photo_id（防重复排队）。
     pub compare_requested: Option<i64>,
+    /// M6 P1 S8：比较时右图是否跟着左图缩放/平移。
+    ///
+    /// 用户裁决（2026-11-29）「默认锁上」；解锁只在本次会话内保留，
+    /// 不写进偏好（S8 裁决记录）。
+    pub compare_sync: bool,
     pub dims: Option<(u32, u32)>,
     /// 当前照片的标签（只读），由 app 层短锁预取。
     pub tags: Vec<String>,
@@ -525,6 +530,7 @@ impl Viewer {
             compare: false,
             compare_tex: None,
             compare_requested: None,
+            compare_sync: true,
             dims: None,
             tags: Vec::new(),
             tags_for: None,
@@ -618,6 +624,8 @@ pub enum ViewerAction {
     ZoomOut,
     ZoomFit,
     ZoomActual,
+    /// M6 P1 S8：并排比较的缩放/平移是否同步（点中缝圆钮切换）。
+    ToggleCompareSync,
 }
 
 /// 缩放读数文案（M6 P0-2：**读数不撒谎**）。
@@ -885,7 +893,18 @@ pub fn show(
         let right_ink = stage_ink(bg);
         let right_painter = painter.with_clip_rect(right.intersect(rect));
         if let Some((_, tex, csize)) = viewer.compare_tex.as_ref() {
-            let crect = fit_rect(right, *csize);
+            // M6 P1 S8：同步时用「相对适屏的倍数」跟随主图 —— 两边都在「适合」时
+            // 各自适屏，主图放大到 2×，右图也跟着 2×，平移量按像素直接跟。
+            // 解锁时退回原来的「永远适屏」。
+            let crect = compare_rect(
+                viewer.compare_sync,
+                viewer.zoom,
+                fit_zoom(pane, iw, ih, theme),
+                right,
+                *csize,
+                viewer.pan,
+                theme,
+            );
             right_painter.add(photo_shadow.as_shape(crect, photo_r));
             paint_rounded_image(&right_painter, tex.id(), crect, photo_r, full_uv);
             if let Some(next) = photos.get(viewer.index + 1) {
@@ -933,6 +952,58 @@ pub fn show(
             ],
             Stroke::new(1.0, Color32::from_white_alpha(40)),
         );
+        // M6 P1 S8：中缝圆心的同步锁（34 px）。上锁 = accent 实心，
+        // 解锁 = 半透明描边，点一下互相切换。
+        if chrome_visible {
+            let lock_c = pos2(lay.canvas.center().x, lay.canvas.top() + 24.0);
+            let lock_r = 17.0;
+            let lock_rect = Rect::from_center_size(lock_c, Vec2::splat(lock_r * 2.0));
+            let lock_resp = ui.interact(lock_rect, ui.id().with("cmp-sync"), Sense::click());
+            if lock_resp.clicked() {
+                action = Some(ViewerAction::ToggleCompareSync);
+            }
+            let on = viewer.compare_sync;
+            if on {
+                painter.circle_filled(lock_c, lock_r, theme.selected);
+            } else {
+                painter.circle_filled(lock_c, lock_r, Color32::from_black_alpha(120));
+                painter.circle_stroke(
+                    lock_c,
+                    lock_r,
+                    Stroke::new(1.0, Color32::from_white_alpha(150)),
+                );
+            }
+            // 锁形自绘：锁体（圆角方）+ 锁梁（半圆）。图标库里没有 Lock。
+            let body = Rect::from_center_size(
+                lock_c + vec2(0.0, 2.5),
+                vec2(11.0, 8.5),
+            );
+            let ink = if on {
+                theme.accent_ink
+            } else {
+                Color32::from_white_alpha(220)
+            };
+            painter.rect_filled(body, 2.0, ink);
+            let arc_c = lock_c + vec2(0.0, -3.0);
+            let arc_r = 4.0;
+            let mut pts = Vec::new();
+            for i in 0..=12 {
+                let a = std::f32::consts::PI * (i as f32 / 12.0);
+                pts.push(pos2(
+                    arc_c.x - arc_r * a.cos(),
+                    arc_c.y - arc_r * a.sin() - 1.5,
+                ));
+            }
+            painter.add(egui::Shape::line(
+                pts,
+                Stroke::new(1.6, ink),
+            ));
+            lock_resp.clone().on_hover_text(if on {
+                "缩放/平移已同步（点击解锁）"
+            } else {
+                "缩放/平移未同步（点击锁定）"
+            });
+        }
     }
 
     // ---- 拖动平移 ----
@@ -2545,6 +2616,32 @@ fn truncate_to_width(
     }
     out.push('…');
     out
+}
+
+/// M6 P1 S8：并排比较里右图的矩形。
+///
+/// 同步的是「相对适屏的倍数」而不是绝对像素比 —— 两边各自「适合」时 `rel = 1`，
+/// 主图放大 2× 右图也 2×；平移量按像素直接跟。解锁时退回「永远适屏」。
+pub fn compare_rect(
+    sync: bool,
+    main_zoom: f32,
+    main_fit: f32,
+    right: Rect,
+    csize: Vec2,
+    pan: Vec2,
+    theme: &Theme,
+) -> Rect {
+    if !sync {
+        return fit_rect(right, csize);
+    }
+    let rel = main_zoom / main_fit.max(1e-6);
+    // 基准必须与解锁分支的 `fit_rect` 同一个算法（整格收缩，不留落影边距），
+    // 否则 rel = 1 时两边会有几像素的跳变。
+    let _ = theme;
+    let cfit = (right.width() / csize.x.max(1e-6))
+        .min(right.height() / csize.y.max(1e-6));
+    let czoom = (cfit * rel).clamp(ZOOM_MIN, ZOOM_MAX);
+    Rect::from_center_size(right.center() + pan, csize * czoom)
 }
 
 fn compare_badge(
@@ -4211,6 +4308,41 @@ mod tests {
 
     /// 至少两张：按 C 左右并排（当前 + 下一张），两窗格不重叠且都在画布里。
     #[test]
+    /// M6 P1 S8：默认上锁；同步时右图跟着主图放大，解锁后退回适屏。
+    #[test]
+    fn compare_sync_follows_main_zoom() {
+        let theme = crate::theme::Theme::light();
+        let right = Rect::from_min_size(pos2(100.0, 100.0), vec2(600.0, 450.0));
+        let csize = vec2(1200.0, 900.0); // 4:3，与窗格同比例
+
+        let fit = compare_rect(false, 1.0, 1.0, right, csize, Vec2::ZERO, &theme);
+        let synced_fit = compare_rect(true, 2.0, 2.0, right, csize, Vec2::ZERO, &theme);
+        // 两边都在「适合」时，同步与不同步应得到同样大小。
+        assert!((fit.width() - synced_fit.width()).abs() < 0.01);
+
+        // 主图放大到 2× 相对适屏 → 右图尺寸翻倍。
+        let synced_2x = compare_rect(true, 4.0, 2.0, right, csize, Vec2::ZERO, &theme);
+        assert!(
+            (synced_2x.width() - fit.width() * 2.0).abs() < 0.5,
+            "同步放大应为适屏的 2 倍：{} vs {}",
+            synced_2x.width(),
+            fit.width() * 2.0
+        );
+
+        // 解锁后无论主图怎么缩放，右图都保持适屏。
+        let unlocked = compare_rect(false, 4.0, 2.0, right, csize, Vec2::ZERO, &theme);
+        assert!((unlocked.width() - fit.width()).abs() < 0.01);
+
+        // 平移按像素跟随。
+        let panned = compare_rect(true, 4.0, 2.0, right, csize, vec2(30.0, 0.0), &theme);
+        assert!((panned.center().x - synced_2x.center().x - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn compare_sync_is_on_by_default() {
+        assert!(Viewer::new(0).compare_sync, "用户裁决：并排比较默认上锁");
+    }
+
     fn compare_with_next_splits_panes() {
         let rows = photos(3);
         let mut v = Viewer::new(0);

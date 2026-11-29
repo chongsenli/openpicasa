@@ -4245,6 +4245,12 @@ impl OpenPicasaApp {
                         }
                     }
                 }
+                // M6 P1 S8：中缝同步锁。只在会话内保留，不落偏好（用户裁决）。
+                Some(ViewerAction::ToggleCompareSync) => {
+                    if let Some(v) = self.viewer.as_mut() {
+                        v.compare_sync = !v.compare_sync;
+                    }
+                }
                 Some(ViewerAction::ToggleBg) => {
                     if let Some(v) = self.viewer.as_mut() {
                         v.toggle_bg();
