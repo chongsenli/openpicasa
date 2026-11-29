@@ -44,9 +44,26 @@ const INDEX_RUN_GAP: std::time::Duration = std::time::Duration::from_secs(3);
 /// 判定必须用 `<=`（含本行），否则「返回上级」会被误判成 DB 文件夹、点了没反应。
 pub(crate) const FS_PARENT_ROW_ID: i64 = -1_000_000_000;
 
+/// M6 直读后台扫描的回报：`(照片行, 是否截断, 一层子目录)`。
+type DirectScanResult = (
+    Vec<picasa_db::PhotoRow>,
+    bool,
+    Vec<(String, std::path::PathBuf, bool)>,
+);
+
 /// M6 直读：某个 folder_id 是否为 FS 目录行（含「.. 返回上级」）。
 pub(crate) fn is_fs_dir_id(id: i64) -> bool {
     id <= FS_PARENT_ROW_ID
+}
+
+/// M6 直读：当前目录能否再「↑ 上级」——只有当它是 entry_root 的**严格子路径**时。
+///
+/// 到了最初导入的那个根就停，防止一路退到整个磁盘（实机曾退到 `/`）。
+pub(crate) fn can_go_up(current: &str, entry_root: Option<&str>) -> bool {
+    match entry_root {
+        Some(root) => current != root && current.starts_with(&(root.to_string() + "/")),
+        None => false,
+    }
 }
 
 /// 索引管理页数据的刷新间隔（毫秒）。
@@ -107,11 +124,14 @@ pub struct OpenPicasaApp {
     theme: Theme,
 
     /// M6 直读：后台列目录的返回通道（避免 UI 线程 read_dir 卡死）。
-    direct_rx: Option<Receiver<(Vec<picasa_db::PhotoRow>, bool, Vec<(String, std::path::PathBuf, bool)>)>>,
+    direct_rx: Option<Receiver<DirectScanResult>>,
     /// 当前正在后台列的根（防止过期结果覆盖新视图）。
     direct_pending_root: Option<String>,
     /// 旧扫描的取消标记：新扫描开始时置 true，让旧线程尽早停手。
     direct_cancel: Option<Arc<AtomicBool>>,
+    /// M6 直读导航：用户最初选「不走索引」导入的那个根。
+    /// 「↑ 上级」按钮只在当前目录是它的严格子路径时显示，防止一路退到磁盘根。
+    direct_entry_root: Option<String>,
     cache: TextureCache,
     /// 栅格布局缓存（C1）：photos 不变时布局一次都不重算
     grid_layout: grid::GridCache,
@@ -465,6 +485,7 @@ impl OpenPicasaApp {
             direct_rx: None,
             direct_pending_root: None,
             direct_cancel: None,
+            direct_entry_root: None,
             filter_menu_open: false,
             filter_menu_frame: u64::MAX,
             filter_menu_pos: Pos2::ZERO,
@@ -2323,8 +2344,9 @@ impl OpenPicasaApp {
     /// 事件泵：后台线程 → UI 状态。**每帧先跑它**，后面所有绘制都基于最新状态。
     fn pump_events(&mut self, ctx: &egui::Context) {
         // M6 直读：后台列目录完成 → 一次性换列表。用 root 标记过滤过期结果。
-        if let Some(rx) = self.direct_rx.as_ref() {
-            if let Ok((rows, truncated, subdirs)) = rx.try_recv() {
+        if let Some(rx) = self.direct_rx.as_ref()
+            && let Ok((rows, truncated, subdirs)) = rx.try_recv()
+        {
                 let pending = self.direct_pending_root.clone();
                 if self.lib.direct_root_path() == pending.as_deref() {
                     let n = rows.len();
@@ -2347,7 +2369,6 @@ impl OpenPicasaApp {
                 self.direct_rx = None;
                 self.direct_pending_root = None;
                 self.direct_cancel = None;
-            }
         }
         let mut need_reload = false;
         while let Ok(ev) = self.rx.try_recv() {
@@ -4902,6 +4923,52 @@ impl OpenPicasaApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
 
+        // M6 直读：「↑ 返回上级」浮层按钮。锚在主区左上角，醒目且不与顶栏
+        // 位置敏感的按钮组抢空间。只在当前目录是最初导入根的子目录时显示——
+        // 到了根本身就不画，防止一路退到整个磁盘（曾实测退到 `/`）。
+        let can_up = self.lib.direct_root_path().is_some()
+            && can_go_up(
+                self.lib.direct_root_path().unwrap_or_default(),
+                self.direct_entry_root.as_deref(),
+            );
+        if can_up && self.viewer.is_none() {
+            let parent = std::path::Path::new(self.lib.direct_root_path().unwrap_or_default())
+                .parent()
+                .map(picasa_core::paths::canonical_string);
+            if let Some(parent) = parent {
+                let mut go_up = false;
+                egui::Area::new(ui.scope_id().with("m6-direct-parent"))
+                    .anchor(Align2::LEFT_TOP, vec2(
+                        if self.sidebar_visible { self.lib.prefs.sidebar_width + 24.0 } else { 24.0 },
+                        Metrics::topbar_h(theme.dark) + 16.0,
+                    ))
+                    .order(egui::Order::Foreground)
+                    .show(&ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(theme.selected)
+                            .corner_radius(theme.radius_btn)
+                            .inner_margin(egui::Margin::symmetric(12, 7))
+                            .show(ui, |ui| {
+                                if ui
+                                    .button(
+                                        egui::RichText::new("↑ 返回上级")
+                                            .color(Color32::WHITE)
+                                            .strong()
+                                            .size(13.0),
+                                    )
+                                    .clicked()
+                                {
+                                    go_up = true;
+                                }
+                            });
+                    });
+                if go_up {
+                    self.enter_direct_for_root(std::path::Path::new(&parent));
+                    self.lib.toast = Some(("已返回上级".into(), 2.5));
+                }
+            }
+        }
+
         // 错误横幅（`AC-SH-ERROR`）：查看器内**不叠**这条红条——它会压在原图上，
         // 而查看器自己的失败反馈走信息栏 / toast。库存错误等退出查看器后仍然可见。
         if error_banner_visible(self.viewer.is_some(), self.lib.last_error.as_deref())
@@ -5425,10 +5492,10 @@ impl OpenPicasaApp {
                 let root_str = picasa_core::paths::canonical_string(&scan_root);
                 let mut names: std::collections::BTreeSet<String> = Default::default();
                 for r in &scan.rows {
-                    if let Some(rel) = r.folder_path.strip_prefix(&(root_str.clone() + "/")) {
-                        if let Some(top) = rel.split('/').next() {
-                            names.insert(top.to_string());
-                        }
+                    if let Some(rel) = r.folder_path.strip_prefix(&(root_str.clone() + "/"))
+                        && let Some(top) = rel.split('/').next()
+                    {
+                        names.insert(top.to_string());
                     }
                 }
                 let subdirs: Vec<(String, std::path::PathBuf, bool)> = names
@@ -5482,6 +5549,7 @@ impl OpenPicasaApp {
                 if let Ok(db) = self.lib.db() {
                     let _ = db.set_setting_raw(&format!("m6_direct_root:{wanted}"), Some("1"));
                 }
+                self.direct_entry_root = Some(wanted.clone());
                 self.enter_direct_for_root(&dir);
                 self.lib.toast = Some(("已在图库里，已切换为直接读文件并打开".into(), 3.0));
             } else {
@@ -5507,6 +5575,8 @@ impl OpenPicasaApp {
                 let _ = db.set_setting_raw(&format!("m6_direct_root:{wanted}"), Some("1"));
             }
             tracing::info!(dir = %wanted, "新根以「直接读文件」模式登记（不建索引）");
+            // 记下最初导入的根：「↑ 上级」按钮只在其子目录里显示，到此为止。
+            self.direct_entry_root = Some(wanted.clone());
             // 添加完立刻进入直读浏览——否则用户还停在空的「所有照片」，
             // 会以为「选了不建索引就不展示图片」。
             self.enter_direct_for_root(&dir);
@@ -5829,7 +5899,7 @@ pub fn folder_ctx_items(is_root: bool) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod m6_direct_nav_tests {
-    use super::{FS_PARENT_ROW_ID, is_fs_dir_id};
+    use super::{FS_PARENT_ROW_ID, can_go_up, is_fs_dir_id};
 
     /// 回归锁：`.. 返回上级` 行的 id 正好是 FS_PARENT_ROW_ID。
     /// 曾因判断写成 `<`（严格小于）漏掉本行，导致「返回上级」点了没反应。
@@ -5851,6 +5921,25 @@ mod m6_direct_nav_tests {
         assert!(!is_fs_dir_id(1));
         assert!(!is_fs_dir_id(-1)); // 直读照片 id 也在负数段，但 > -1e9
         assert!(!is_fs_dir_id(-5_000));
+    }
+
+    /// 「↑ 返回上级」只在最初导入根的子目录里显示，到了根本身必须停，
+    /// 防止一路退到磁盘根（实机曾退到 `/`）。
+    #[test]
+    fn go_up_stops_at_entry_root() {
+        let root = "/Volumes/Expansion/A-onedrive";
+        let child = "/Volumes/Expansion/A-onedrive/7524152_xxx";
+        assert!(
+            can_go_up(child, Some(root)),
+            "子目录里应能返回上级"
+        );
+        assert!(
+            !can_go_up(root, Some(root)),
+            "到了最初导入的根就不能再往上，否则会退到整个磁盘"
+        );
+        assert!(!can_go_up(root, None), "没有 entry root 时不显示按钮");
+        // 相似前缀不能误判（/A-onedrive2 不是 /A-onedrive 的子目录）
+        assert!(!can_go_up("/Volumes/Expansion/A-onedrive2/x", Some(root)));
     }
 }
 

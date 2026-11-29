@@ -270,24 +270,24 @@ mod integration_tests {
     use super::*;
     use std::fs;
 
-    fn fixture_dir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir()
-            .join(format!("m6-direct-{}", std::process::id()))
-            .join(name);
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(d.join("sub")).unwrap();
+    /// 用 TempDir 做 RAII 清理（仓库禁用递归删除，R-1）。
+    /// 返回 (TempDir, root)，TempDir 随测试函数结束自动删掉整个临时树。
+    fn fixture(_name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        fs::create_dir_all(root.join("sub")).unwrap();
         // 真文件头（JPEG SOI）；直读不 sniff 内容，只读扩展名 + 元数据。
-        fs::write(d.join("b.jpg"), b"\xFF\xD8\xFF\xE0test-b").unwrap();
-        fs::write(d.join("a.png"), b"\x89PNG\r\n\x1A\ntest-a").unwrap();
-        fs::write(d.join("sub/c.heic"), b"ftypheictest-c").unwrap();
-        fs::write(d.join("notes.txt"), b"not an image").unwrap();
-        d
+        fs::write(root.join("b.jpg"), b"\xFF\xD8\xFF\xE0test-b").unwrap();
+        fs::write(root.join("a.png"), b"\x89PNG\r\n\x1A\ntest-a").unwrap();
+        fs::write(root.join("sub/c.heic"), b"ftypheictest-c").unwrap();
+        fs::write(root.join("notes.txt"), b"not an image").unwrap();
+        (dir, root)
     }
 
     #[test]
     fn lists_images_recursively_with_negative_ids_and_no_txt() {
-        let d = fixture_dir("recursive");
-        let rows = list_direct_photos(&d, SortSpec::default()).unwrap();
+        let (_d, root) = fixture("recursive");
+        let rows = list_direct_photos(&root, SortSpec::default()).unwrap();
         assert_eq!(rows.len(), 3, "只收图片，不收 notes.txt");
         let names: Vec<_> = rows.iter().map(|r| r.name.clone()).collect();
         assert!(names.contains(&"a.png".to_string()));
@@ -299,55 +299,49 @@ mod integration_tests {
             assert!(r.width.is_none(), "宽高留给后台解码回填");
             assert!(r.abs_path().exists(), "合成路径必须能喂给 ThumbService");
         }
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn depth_zero_only_lists_current_dir() {
-        let d = fixture_dir("depth-zero");
-        let scan = scan_direct(&d, SortSpec::default(), 0, 100, || false);
+        let (_d, root) = fixture("depth-zero");
+        let scan = scan_direct(&root, SortSpec::default(), 0, 100, || false);
         assert_eq!(scan.rows.len(), 2, "深度 0 只列当前层的 a.png/b.jpg，不进 sub/c.heic");
         assert!(!scan.truncated);
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn count_cap_marks_truncated() {
-        let d = fixture_dir("count-cap");
-        let scan = scan_direct(&d, SortSpec::default(), 1, 2, || false);
+        let (_d, root) = fixture("count-cap");
+        let scan = scan_direct(&root, SortSpec::default(), 1, 2, || false);
         assert_eq!(scan.rows.len(), 2, "上限 2 时只返回 2 张");
         assert!(scan.truncated, "到达上限必须标记 truncated，UI 才会提示用户");
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn subdirs_lists_one_level_with_names() {
-        let d = fixture_dir("subdirs");
-        // fixture 有 sub/ 一层子目录
-        let subs = list_direct_subdirs(&d).unwrap();
+        let (_d, root) = fixture("subdirs");
+        let subs = list_direct_subdirs(&root).unwrap();
         assert_eq!(subs.len(), 1);
         assert_eq!(subs[0].0, "sub");
-        assert_eq!(subs[0].1, d.join("sub"));
-        let _ = fs::remove_dir_all(&d);
+        assert_eq!(subs[0].1, root.join("sub"));
     }
 
     #[test]
     fn cancel_stops_early() {
-        let d = fixture_dir("cancel");
-        let scan = scan_direct(&d, SortSpec::default(), 1, 100, || true);
+        let (_d, root) = fixture("cancel");
+        let scan = scan_direct(&root, SortSpec::default(), 1, 100, || true);
         assert!(scan.rows.is_empty(), "取消标记一开始就为 true 时不应扫出任何行");
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn name_sort_is_alphabetical() {
-        let d = fixture_dir("name-sort");
-        let mut sort = SortSpec::default();
-        sort.key = picasa_db::SortKey::Name;
-        sort.descending = false;
-        let rows = list_direct_photos(&d, sort).unwrap();
+        let (_d, root) = fixture("name-sort");
+        let sort = SortSpec {
+            key: picasa_db::SortKey::Name,
+            descending: false,
+        };
+        let rows = list_direct_photos(&root, sort).unwrap();
         let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["a.png", "b.jpg", "c.heic"]);
-        let _ = fs::remove_dir_all(&d);
     }
 }
