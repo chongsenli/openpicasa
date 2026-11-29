@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>M6 · 返回上级按钮样式候选</title>
+<style>
+/* 取色来自 crates/picasa-ui/src/theme.rs（LIGHT） */
+:root{
+  --selected:#0485F7;          /* accent / selected */
+  --accent-ink:#0373D6;        /* accent_ink */
+  --accent-soft:#E6F1FE;       /* accent_soft */
+  --ink:#18181B;               /* ink */
+  --muted:#71717A;             /* muted */
+  --faint:#A1A1AA;             /* faint */
+  --hairline:rgba(0,0,0,.08);
+  --chrome:#F5F5F5;            /* chrome_bg */
+  --grid:#FFFFFF;              /* grid_bg */
+  --radius:10px;               /* radius_btn */
+  --ctl-shadow:0 2px 6px rgba(0,0,0,.10),0 1px 2px rgba(0,0,0,.06),0 0 0 1px rgba(0,0,0,.05);
+}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;color:var(--ink);background:#E9EBEE;padding:28px}
+.page{max-width:1180px;margin:0 auto}
+h1{font-size:20px;margin:0 0 4px}
+.sub{color:var(--muted);font-size:12.5px;margin-bottom:22px}
+.hint{background:#fff;border:1px solid var(--hairline);border-left:3px solid var(--selected);border-radius:8px;padding:10px 14px;font-size:12.5px;color:var(--muted);line-height:1.7;margin-bottom:24px}
+.hint b{color:var(--ink)}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}
+.card{background:#fff;border:1px solid var(--hairline);border-radius:12px;padding:18px;box-shadow:0 2px 10px rgba(20,30,48,.05)}
+.card .head{display:flex;align-items:baseline;gap:8px;margin-bottom:4px}
+.card .no{font:11px ui-monospace,Menlo,monospace;color:#fff;background:var(--selected);border-radius:5px;padding:1px 6px}
+.card .name{font-size:14px;font-weight:600}
+.card .why{font-size:11.5px;color:var(--muted);margin:6px 0 16px;line-height:1.6;min-height:38px}
+/* 模拟主区：白底 + 顶栏下方的照片栅格一角 */
+.stage{position:relative;height:230px;border-radius:10px;background:var(--grid);border:1px solid var(--hairline);overflow:hidden;padding:54px 16px 16px}
+/* 顶栏示意 */
+.topbar{position:absolute;left:0;right:0;top:0;height:44px;background:var(--chrome);border-bottom:1px solid var(--hairline);display:flex;align-items:center;padding:0 16px;gap:10px}
+.dot{width:12px;height:12px;border-radius:50%}
+.dot.r{background:#FF5F57}.dot.y{background:#FEBC2E}.dot.g{background:#28C840}
+.crumb{font-size:12px;color:var(--muted)}
+.crumb b{color:var(--ink)}
+/* 栅格占位 */
+.photos{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;opacity:.55}
+.photos i{display:block;aspect-ratio:1/1;border-radius:8px;background:linear-gradient(135deg,#DCE3EE,#AEB8C6)}
+/* 当前丑版：蓝底白字大按钮（浮在左上） */
+.btn-old{position:absolute;left:14px;top:54px;border:0;border-radius:var(--radius);background:var(--selected);color:#fff;font-weight:700;font-size:13px;padding:7px 12px;box-shadow:var(--ctl-shadow)}
+/* ---- 候选 A：顶栏内文字按钮（描边） ---- */
+.btn-a{position:absolute;left:14px;top:54px;border:1px solid var(--selected);border-radius:var(--radius);background:#fff;color:var(--accent-ink);font-size:13px;font-weight:600;padding:6px 12px;cursor:pointer}
+.btn-a:hover{background:var(--accent-soft)}
+/* ---- 候选 B：顶栏内图标+文字胶囊（柔底） ---- */
+.btn-b{position:absolute;left:14px;top:54px;border:0;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);font-size:12.5px;font-weight:600;padding:6px 14px;display:flex;align-items:center;gap:6px;cursor:pointer}
+.btn-b svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.btn-b:hover{background:#D6E9FC}
+/* ---- 候选 C：面包屑式「‹ 返回」轻链接 ---- */
+.btn-c{position:absolute;left:16px;top:56px;border:0;background:none;color:var(--accent-ink);font-size:13px;font-weight:600;padding:4px 6px;cursor:pointer}
+.btn-c .u{border-bottom:1px solid var(--accent-ink);padding-bottom:1px}
+.btn-c:hover{color:var(--selected)}
+/* ---- 候选 D：小圆按钮 + 文字（工具栏风格） ---- */
+.btn-d{position:absolute;left:14px;top:54px;display:flex;align-items:center;gap:8px;cursor:pointer}
+.btn-d .ico{width:30px;height:30px;border-radius:8px;background:#fff;box-shadow:var(--ctl-shadow);display:flex;align-items:center;justify-content:center}
+.btn-d .ico svg{width:16px;height:16px;stroke:var(--ink);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.btn-d .t{font-size:13px;font-weight:600;color:var(--ink)}
+.btn-d:hover .ico{background:var(--accent-soft)}
+.btn-d:hover .t{color:var(--accent-ink)}
+/* ---- 候选 E：顶部横幅条（整条显示当前位置 + 右侧返回） ---- */
+.banner{position:absolute;left:12px;right:12px;top:54px;height:38px;border-radius:8px;background:var(--accent-soft);display:flex;align-items:center;padding:0 12px;gap:8px;font-size:12.5px;color:var(--accent-ink)}
+.banner .path{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+.banner .back{border:1px solid var(--selected);border-radius:6px;background:#fff;color:var(--accent-ink);font-size:12px;font-weight:600;padding:3px 9px;cursor:pointer}
+</style>
+</head>
+<body>
+<div class="page">
+<h1>M6 · 「返回上级」按钮样式候选</h1>
+<div class="sub">按当前主题 token 绘制（selected #0485F7 / accent_soft #E6F1FE / radius_btn 10）。每张卡片模拟「顶栏下方的照片网格 + 一个返回按钮」。</div>
+<div class="hint"><b>当前线上版本</b>：左上角一个蓝底白字的实心按钮（第 0 张卡片）——你反馈「太丑」。下面 5 个候选供挑选，<b>看中哪个告诉我编号</b>，我再落地到应用代码里（也可以组合，比如 A 的位置 + B 的配色）。</div>
+
+<div class="grid">
+  <!-- 当前 -->
+  <div class="card">
+    <div class="head"><span class="no">现在</span><span class="name">蓝底实心大按钮</span></div>
+    <div class="why">当前实现：selected 实底 + 白字 + 加粗 + 阴影，浮在网格左上角。缺点是色块太重、抢照片。</div>
+    <div class="stage">
+      <div class="topbar"><i class="dot r"></i><i class="dot y"></i><i class="dot g"></i><span class="crumb">图库 / <b>202606/03</b> · 2 张</span></div>
+      <div class="photos"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <button class="btn-old">↑ 返回上级</button>
+    </div>
+  </div>
+
+  <!-- A -->
+  <div class="card">
+    <div class="head"><span class="no">A</span><span class="name">描边文字按钮</span></div>
+    <div class="why">白底 + 选中色描边，轻；点击/悬停填 accent_soft。位置仍在网格左上，但不压照片。</div>
+    <div class="stage">
+      <div class="topbar"><i class="dot r"></i><i class="dot y"></i><i class="dot g"></i><span class="crumb">图库 / <b>202606/03</b> · 2 张</span></div>
+      <div class="photos"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <button class="btn-a">↑ 返回上级</button>
+    </div>
+  </div>
+
+  <!-- B -->
+  <div class="card">
+    <div class="head"><span class="no">B</span><span class="name">柔底胶囊 + 图标</span></div>
+    <div class="why">accent_soft 胶囊 + 左箭头图标 + 文字。和顶栏的选中柔底同一套语言，圆润不突兀。</div>
+    <div class="stage">
+      <div class="topbar"><i class="dot r"></i><i class="dot y"></i><i class="dot g"></i><span class="crumb">图库 / <b>202606/03</b> · 2 张</span></div>
+      <div class="photos"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <button class="btn-b"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/><path d="M9 12h10"/></svg>返回上级</button>
+    </div>
+  </div>
+
+  <!-- C -->
+  <div class="card">
+    <div class="head"><span class="no">C</span><span class="name">下划线轻链接</span></div>
+    <div class="why">最轻量：只用文字 + 下划线，不占背景。适合「返回」是次要操作、不想抢视觉的场景。</div>
+    <div class="stage">
+      <div class="topbar"><i class="dot r"></i><i class="dot y"></i><i class="dot g"></i><span class="crumb">图库 / <b>202606/03</b> · 2 张</span></div>
+      <div class="photos"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <button class="btn-c">‹ <span class="u">返回上级</span></button>
+    </div>
+  </div>
+
+  <!-- D -->
+  <div class="card">
+    <div class="head"><span class="no">D</span><span class="name">圆图标 + 文字（工具栏风）</span></div>
+    <div class="why">30px 白圆钮（和顶栏图标钮同款阴影）+ 旁边文字。最像 macOS Finder 的返回，图标可点、文字也可点。</div>
+    <div class="stage">
+      <div class="topbar"><i class="dot r"></i><i class="dot y"></i><i class="dot g"></i><span class="crumb">图库 / <b>202606/03</b> · 2 张</span></div>
+      <div class="photos"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="btn-d"><span class="ico"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></span><span class="t">返回上级</span></div>
+    </div>
+  </div>
+
+  <!-- E -->
+  <div class="card">
+    <div class="head"><span class="no">E</span><span class="name">顶部横幅条（带路径）</span></div>
+    <div class="why">整条柔底横幅，左边显示当前路径、右边一枚「返回」按钮。信息量最大，一眼知道「我在哪、能回哪」。</div>
+    <div class="stage">
+      <div class="topbar"><i class="dot r"></i><i class="dot y"></i><i class="dot g"></i><span class="crumb">图库 / <b>202606/03</b> · 2 张</span></div>
+      <div class="photos"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="banner"><span>📁 202606 / 03</span><span class="path">/Volumes/Expansion/202606/03</span><button class="back">‹ 返回上级</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="hint" style="margin-top:24px">
+<b>我的推荐</b>：D（圆图标 + 文字）—— 最贴合 macOS 原生观感、不过度抢视觉；若你希望「知道自己在哪」更重要，选 E（横幅条）。告诉我编号即可，也可以说「A 的描边 + D 的位置」这种组合。
+</div>
+</div>
+</body>
+</html>

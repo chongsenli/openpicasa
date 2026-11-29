@@ -4923,43 +4923,76 @@ impl OpenPicasaApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
 
-        // M6 直读：「↑ 返回上级」浮层按钮。锚在主区左上角，醒目且不与顶栏
-        // 位置敏感的按钮组抢空间。只在当前目录是最初导入根的子目录时显示——
-        // 到了根本身就不画，防止一路退到整个磁盘（曾实测退到 `/`）。
+        // M6 直读：顶部横幅条（候选 E）。整条 accent_soft 柔底，左边显示当前
+        // 文件夹名 + 路径，右边一枚「‹ 返回上级」描边按钮。只在当前目录是
+        // 最初导入根的子目录时显示——到了根本身就不画，防止退到整个磁盘。
         let can_up = self.lib.direct_root_path().is_some()
             && can_go_up(
                 self.lib.direct_root_path().unwrap_or_default(),
                 self.direct_entry_root.as_deref(),
             );
         if can_up && self.viewer.is_none() {
-            let parent = std::path::Path::new(self.lib.direct_root_path().unwrap_or_default())
+            let current_root = self.lib.direct_root_path().unwrap_or_default().to_string();
+            let parent = std::path::Path::new(&current_root)
                 .parent()
                 .map(picasa_core::paths::canonical_string);
             if let Some(parent) = parent {
                 let mut go_up = false;
+                // 横幅宽度 = 主区宽度（窗口宽 − 侧栏 − 两侧内边距）。
+                let banner_w = (ui.clip_rect().width()
+                    - if self.sidebar_visible { self.lib.prefs.sidebar_width } else { 0.0 }
+                    - 42.0)
+                    .max(320.0);
+                let dir_name = std::path::Path::new(&current_root)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| current_root.clone());
                 egui::Area::new(ui.scope_id().with("m6-direct-parent"))
-                    .anchor(Align2::LEFT_TOP, vec2(
-                        if self.sidebar_visible { self.lib.prefs.sidebar_width + 24.0 } else { 24.0 },
-                        Metrics::topbar_h(theme.dark) + 16.0,
-                    ))
+                    .anchor(
+                        Align2::LEFT_TOP,
+                        vec2(
+                            if self.sidebar_visible { self.lib.prefs.sidebar_width + 22.0 } else { 22.0 },
+                            Metrics::topbar_h(theme.dark) + 14.0,
+                        ),
+                    )
                     .order(egui::Order::Foreground)
                     .show(&ctx, |ui| {
                         egui::Frame::new()
-                            .fill(theme.selected)
+                            .fill(theme.accent_soft)
                             .corner_radius(theme.radius_btn)
-                            .inner_margin(egui::Margin::symmetric(12, 7))
+                            .inner_margin(egui::Margin::symmetric(12, 6))
                             .show(ui, |ui| {
-                                if ui
-                                    .button(
-                                        egui::RichText::new("↑ 返回上级")
-                                            .color(Color32::WHITE)
+                                ui.set_width(banner_w);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!("📁 {dir_name}"))
+                                            .size(12.5)
                                             .strong()
-                                            .size(13.0),
+                                            .color(theme.accent_ink),
+                                    );
+                                    let shown = if current_root.len() > 48 {
+                                        format!("…{}", &current_root[current_root.len() - 46..])
+                                    } else {
+                                        current_root.clone()
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(shown)
+                                            .size(11.5)
+                                            .color(theme.text_secondary),
+                                    );
+                                    ui.add_space(6.0);
+                                    let back = egui::Button::new(
+                                        egui::RichText::new("‹ 返回上级")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(theme.accent_ink),
                                     )
-                                    .clicked()
-                                {
-                                    go_up = true;
-                                }
+                                    .fill(theme.menu_bg)
+                                    .corner_radius(6.0);
+                                    if ui.add(back).clicked() {
+                                        go_up = true;
+                                    }
+                                });
                             });
                     });
                 if go_up {
