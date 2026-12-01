@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OpenPicasa · 照片编辑台原型 v2</title>
+<style>
+/* ============================================================================
+   照片编辑台 · 界面原型 v2（2026-11-30）
+   骨架取自 docs/24 §S9–S12：顶栏 52 / 左栏 300 / 底部胶片条 72。
+   取色沿用 crates/picasa-ui/src/theme.rs 亮色 token；
+   新增的只有「暗场画布」一组（等同查看器 --viewer-bg #1A1A1A 的加深版）。
+   ========================================================================== */
+:root{
+  --photo: url("data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%221200%22%20height%3D%22900%22%20viewBox%3D%220%200%201200%20900%22%3E%0A%3Cdefs%3E%0A%3ClinearGradient%20id%3D%22sky%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%231B2A41%22%2F%3E%3Cstop%20offset%3D%22.35%22%20stop-color%3D%22%234A4E69%22%2F%3E%0A%3Cstop%20offset%3D%22.62%22%20stop-color%3D%22%23C9856B%22%2F%3E%3Cstop%20offset%3D%22.78%22%20stop-color%3D%22%23F2B880%22%2F%3E%0A%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23FCE1B6%22%2F%3E%3C%2FlinearGradient%3E%0A%3ClinearGradient%20id%3D%22water%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23E8B48B%22%2F%3E%3Cstop%20offset%3D%22.18%22%20stop-color%3D%22%239C7A74%22%2F%3E%0A%3Cstop%20offset%3D%22.55%22%20stop-color%3D%22%233E4457%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2322252F%22%2F%3E%3C%2FlinearGradient%3E%0A%3ClinearGradient%20id%3D%22m1%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%232B3445%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%233C4757%22%2F%3E%3C%2FlinearGradient%3E%0A%3ClinearGradient%20id%3D%22m2%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23151A24%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23232A36%22%2F%3E%3C%2FlinearGradient%3E%0A%3CradialGradient%20id%3D%22sun%22%20cx%3D%22.5%22%20cy%3D%22.5%22%20r%3D%22.5%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23FFF6DC%22%2F%3E%3Cstop%20offset%3D%22.45%22%20stop-color%3D%22%23FFD79A%22%20stop-opacity%3D%22.95%22%2F%3E%0A%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23FFB86B%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%0A%3ClinearGradient%20id%3D%22haze%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23F6C898%22%20stop-opacity%3D%22.0%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23F6C898%22%20stop-opacity%3D%22.38%22%2F%3E%3C%2FlinearGradient%3E%0A%3C%2Fdefs%3E%0A%3Crect%20width%3D%221200%22%20height%3D%22900%22%20fill%3D%22url%28%23sky%29%22%2F%3E%0A%3Ccircle%20cx%3D%22760%22%20cy%3D%22500%22%20r%3D%22230%22%20fill%3D%22url%28%23sun%29%22%2F%3E%0A%3Ccircle%20cx%3D%22760%22%20cy%3D%22498%22%20r%3D%2246%22%20fill%3D%22%23FFF3D2%22%20opacity%3D%22.95%22%2F%3E%0A%3Cg%20fill%3D%22%231A2230%22%20opacity%3D%22.55%22%3E%0A%3Cpath%20d%3D%22M0%20560%20L180%20470%20L300%20540%20L430%20455%20L560%20545%20L700%20495%20L820%20560%20L950%20500%20L1080%20555%20L1200%20505%20L1200%20620%20L0%20620Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Cpath%20d%3D%22M0%20600%20L140%20520%20L250%20575%20L360%20505%20L470%20580%20L600%20520%20L720%20590%20L860%20530%20L1000%20595%20L1120%20545%20L1200%20590%20L1200%20660%20L0%20660Z%22%20fill%3D%22url%28%23m1%29%22%2F%3E%0A%3Cg%20fill%3D%22%23FFFFFF%22%20opacity%3D%22.16%22%3E%0A%3Cpath%20d%3D%22M360%20505%20L392%20528%20L372%20526%20L356%20536%20L344%20522Z%22%2F%3E%0A%3Cpath%20d%3D%22M860%20530%20L888%20552%20L868%20549%20L854%20558%20L846%20546Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Crect%20y%3D%22640%22%20width%3D%221200%22%20height%3D%2226%22%20fill%3D%22url%28%23haze%29%22%2F%3E%0A%3Cpath%20d%3D%22M0%20660%20L1200%20660%20L1200%20900%20L0%20900Z%22%20fill%3D%22url%28%23water%29%22%2F%3E%0A%3Cg%20opacity%3D%22.5%22%3E%0A%3Crect%20x%3D%22640%22%20y%3D%22676%22%20width%3D%22240%22%20height%3D%224%22%20rx%3D%222%22%20fill%3D%22%23FFE0B2%22%2F%3E%0A%3Crect%20x%3D%22690%22%20y%3D%22700%22%20width%3D%22150%22%20height%3D%223%22%20rx%3D%221.5%22%20fill%3D%22%23FFD9A5%22%20opacity%3D%22.7%22%2F%3E%0A%3Crect%20x%3D%22620%22%20y%3D%22722%22%20width%3D%22290%22%20height%3D%222.5%22%20rx%3D%221.2%22%20fill%3D%22%23FFD9A5%22%20opacity%3D%22.45%22%2F%3E%0A%3Crect%20x%3D%22700%22%20y%3D%22748%22%20width%3D%22180%22%20height%3D%222%22%20rx%3D%221%22%20fill%3D%22%23E9C9A6%22%20opacity%3D%22.35%22%2F%3E%0A%3C%2Fg%3E%0A%3Cpath%20d%3D%22M0%20640%20L170%20630%20L300%20646%20L430%20636%20L560%20652%20L1200%20646%20L1200%20690%20L0%20690Z%22%20fill%3D%22%2310141B%22%20opacity%3D%22.9%22%2F%3E%0A%3Cg%20fill%3D%22%230B0E13%22%3E%0A%3Cpath%20d%3D%22M0%20690%20L120%20668%20L210%20690%20L300%20676%20L380%20700%20L300%20900%20L0%20900Z%22%2F%3E%0A%3Cpath%20d%3D%22M1200%20700%20L1090%20682%20L1000%20706%20L930%20692%20L860%20720%20L1000%20900%20L1200%20900Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20stroke%3D%22%230B0E13%22%20stroke-width%3D%225%22%20stroke-linecap%3D%22round%22%20fill%3D%22none%22%20opacity%3D%22.8%22%3E%0A%3Cpath%20d%3D%22M1010%20700%20L1010%20900%22%2F%3E%3Cpath%20d%3D%22M1050%20690%20L1050%20900%22%2F%3E%3Cpath%20d%3D%22M1090%20706%20L1090%20900%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20fill%3D%22%231B2029%22%20opacity%3D%22.85%22%3E%0A%3Cpath%20d%3D%22M0%20806%20L90%20792%20L150%20830%20L240%20800%20L330%20846%20L240%20900%20L0%20900Z%22%2F%3E%0A%3Cpath%20d%3D%22M1200%20812%20L1110%20798%20L1040%20840%20L950%20806%20L870%20854%20L980%20900%20L1200%20900Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20stroke%3D%22%232B3240%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20opacity%3D%22.6%22%3E%0A%3Cpath%20d%3D%22M420%20770%20C470%20764%20500%20770%20540%20766%22%2F%3E%0A%3Cpath%20d%3D%22M600%20792%20C650%20786%20690%20792%20730%20788%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20fill%3D%22%230B0E13%22%20opacity%3D%22.75%22%3E%0A%3Cpath%20d%3D%22M470%20300%20q10%20-8%2020%200%20q-10%20-3%20-20%200Z%22%2F%3E%3Cpath%20d%3D%22M500%20288%20q9%20-7%2018%200%20q-9%20-3%20-18%200Z%22%2F%3E%0A%3C%2Fg%3E%0A%3C%2Fsvg%3E");
+
+  --page-bg:#C8C8CC;
+  --chrome-bg:#F0F0F0;
+  --panel-bg:#F4F4F5;
+  --card-bg:#FFFFFF;
+  --line:#E4E4E7;
+  --line-strong:#D9D9DE;
+  --ink:#18181B;
+  --ink-2:#3F3F46;
+  --muted:#71717A;
+  --faint:#A1A1AA;
+  --accent:#0485F7;
+  --accent-ink:#0373D6;
+  --accent-soft:#E6F1FE;
+  --warn:#C8861E;
+  --ok:#16A34A;
+
+  --stage:#141517;
+  --stage-2:#24262B;
+  --shadow-card:0 1px 2px rgba(0,0,0,.05), 0 0 0 1px rgba(0,0,0,.04);
+  --shadow-lift:0 2px 8px rgba(0,0,0,.08), 0 0 0 1px rgba(0,0,0,.06);
+  --shadow-photo:0 28px 64px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.07);
+
+  --topbar-h:52px;
+  --panel-w:300px;
+  --film-h:72px;
+  --r-sm:8px; --r-md:10px; --r-lg:14px;
+}
+
+*{box-sizing:border-box; -webkit-font-smoothing:antialiased;}
+html,body{height:100%;}
+body{
+  margin:0;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",Inter,sans-serif;
+  font-size:13px; color:var(--ink); background:var(--page-bg);
+  overflow:hidden; user-select:none;
+}
+button{font:inherit; color:inherit; border:0; background:none; cursor:pointer; padding:0;}
+kbd{font:inherit; font-size:10.5px; padding:1px 5px; border-radius:4px; border:1px solid rgba(0,0,0,.12);
+    background:rgba(255,255,255,.7); color:var(--ink-2);}
+
+/* ---------------- 外壳 ---------------- */
+.app{display:flex; flex-direction:column; height:100vh; background:var(--chrome-bg);}
+
+/* ---------------- 顶栏 52 ---------------- */
+.topbar{
+  height:var(--topbar-h); flex:none; display:flex; align-items:center; gap:10px;
+  padding:0 12px 0 8px; background:linear-gradient(#F6F6F7,#EFEFF0);
+  border-bottom:1px solid var(--line); position:relative; z-index:20;
+}
+.iconbtn{
+  width:30px; height:30px; border-radius:8px; display:grid; place-items:center;
+  color:var(--ink-2); transition:background .12s, color .12s;
+}
+.iconbtn:hover{background:rgba(0,0,0,.06); color:var(--ink);}
+.iconbtn:disabled{color:#C9C9CF; pointer-events:none;}
+.iconbtn svg{width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round;}
+.topbar .divider{width:1px; height:20px; background:var(--line); margin:0 2px;}
+
+.titlewrap{display:flex; flex-direction:column; justify-content:center; min-width:0; margin-left:2px; line-height:1.25;}
+.title{font-size:13px; font-weight:600; letter-spacing:.1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+.title .dim{font-weight:400; color:var(--muted); margin-left:6px;}
+.meta{font-size:10.5px; color:var(--faint); letter-spacing:.2px;}
+.dirty{
+  margin-left:8px; font-size:10.5px; color:var(--warn); background:rgba(200,134,30,.10);
+  border:1px solid rgba(200,134,30,.22); padding:2px 7px; border-radius:999px; white-space:nowrap;
+}
+.spacer{flex:1;}
+
+.btn{
+  height:28px; padding:0 12px; border-radius:8px; font-size:12px; color:var(--ink-2);
+  background:#fff; box-shadow:0 0 0 1px var(--line-strong), 0 1px 2px rgba(0,0,0,.05);
+  transition:background .12s, box-shadow .12s, transform .06s;
+  white-space:nowrap;
+}
+.btn:hover{background:#FAFAFB;}
+.btn:active{transform:translateY(.5px);}
+.btn.ghost{background:transparent; box-shadow:none; color:var(--muted);}
+.btn.ghost:hover{background:rgba(0,0,0,.05); color:var(--ink-2);}
+.btn.primary{
+  background:var(--accent); color:#fff; font-weight:600;
+  box-shadow:0 1px 2px rgba(4,133,247,.35), 0 0 0 1px rgba(3,115,214,.4);
+}
+.btn.primary:hover{background:#0A8DFF;}
+.btn.primary:disabled{background:#C9D6E2; color:#fff; box-shadow:none;}
+
+/* ---------------- 主体 ---------------- */
+.body{flex:1; display:flex; min-height:0;}
+
+/* ---------------- 左栏 300 ---------------- */
+.panel{
+  width:var(--panel-w); flex:none; display:flex; flex-direction:column; min-height:0;
+  background:var(--panel-bg); border-right:1px solid var(--line);
+}
+.tabs{
+  margin:10px 10px 8px; height:34px; flex:none; position:relative;
+  display:grid; grid-template-columns:repeat(3,1fr); gap:2px; padding:3px;
+  background:#E9E9EB; border-radius:9px;
+}
+.tabs .ind{
+  position:absolute; top:3px; left:3px; width:calc((100% - 6px)/3); height:28px;
+  background:#fff; border-radius:7px; box-shadow:0 1px 2px rgba(0,0,0,.10), 0 0 0 1px rgba(0,0,0,.03);
+  transition:transform .18s cubic-bezier(.32,.72,0,1);
+}
+.tabs button{
+  position:relative; z-index:1; font-size:12px; color:var(--muted); border-radius:7px;
+  transition:color .15s; font-weight:500;
+}
+.tabs button.on{color:var(--ink); font-weight:600;}
+
+.scroll{flex:1; overflow-y:auto; padding:2px 12px 8px;}
+.scroll::-webkit-scrollbar{width:8px;}
+.scroll::-webkit-scrollbar-thumb{background:rgba(0,0,0,.16); border-radius:4px; border:2px solid var(--panel-bg);}
+.scroll::-webkit-scrollbar-track{background:transparent;}
+
+.sect{display:flex; align-items:center; gap:6px; margin:14px 2px 8px;}
+.sect:first-child{margin-top:6px;}
+.sect h4{margin:0; font-size:10.5px; font-weight:600; letter-spacing:.6px; color:#8A8A94; text-transform:uppercase;}
+.sect .n{margin-left:auto; font-size:10.5px; color:var(--faint); font-variant-numeric:tabular-nums;}
+.sect .used{color:var(--accent-ink); font-weight:600;}
+
+/* 工具瓦片 */
+.tools{display:grid; grid-template-columns:1fr 1fr; gap:8px;}
+.tool{
+  display:flex; align-items:center; gap:8px; height:42px; padding:0 10px;
+  background:var(--card-bg); border-radius:var(--r-md); color:var(--ink-2);
+  box-shadow:var(--shadow-card); transition:box-shadow .15s, color .15s, transform .12s;
+  font-size:12px; text-align:left;
+}
+.tool svg{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; flex:none; color:#52525B;}
+.tool:hover{box-shadow:var(--shadow-lift); color:var(--ink);}
+.tool:hover svg{color:var(--accent-ink);}
+.tool:active{transform:scale(.985);}
+.tool.wide{grid-column:span 2; justify-content:center;}
+.tool.on{box-shadow:0 0 0 1.5px var(--accent), 0 2px 8px rgba(4,133,247,.18); color:var(--accent-ink);}
+.tool.on svg{color:var(--accent-ink);}
+
+/* 滑杆 */
+.sld{padding:8px 4px 6px; border-radius:8px;}
+.sld + .sld{border-top:1px solid rgba(0,0,0,.045);}
+.sldhead{display:flex; align-items:baseline; gap:8px; margin-bottom:7px;}
+.sldhead .lab{font-size:12px; color:var(--ink-2);}
+.sldhead .val{margin-left:auto; font-size:11px; color:var(--faint); font-variant-numeric:tabular-nums; transition:color .15s;}
+.sld.mod .lab{color:var(--ink); font-weight:500;}
+.sld.mod .val{color:var(--accent-ink); font-weight:600;}
+.sld .reset{
+  width:16px; height:16px; border-radius:50%; display:grid; place-items:center; color:var(--faint);
+  opacity:0; transition:opacity .15s;
+}
+.sld.mod .reset{opacity:1;}
+.sld .reset:hover{background:rgba(0,0,0,.06); color:var(--ink-2);}
+.sld .reset svg{width:11px; height:11px; stroke:currentColor; fill:none; stroke-width:2; stroke-linecap:round;}
+
+input[type=range]{
+  -webkit-appearance:none; appearance:none; width:100%; height:16px; background:transparent; display:block; margin:0;
+}
+input[type=range]::-webkit-slider-runnable-track{
+  height:4px; border-radius:2px;
+  background:
+    linear-gradient(90deg,
+      transparent 0 calc(min(var(--p,50%),50%)),
+      var(--accent) calc(min(var(--p,50%),50%)) calc(max(var(--p,50%),50%)),
+      transparent calc(max(var(--p,50%),50%)) 100%),
+    linear-gradient(90deg, rgba(0,0,0,.10), rgba(0,0,0,.10));
+  background-size:100% 100%, 100% 100%;
+}
+input[type=range].uni::-webkit-slider-runnable-track{
+  background:
+    linear-gradient(90deg, var(--accent) 0 var(--p,0%), transparent var(--p,0%) 100%),
+    linear-gradient(90deg, rgba(0,0,0,.10), rgba(0,0,0,.10));
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none; width:13px; height:13px; margin-top:-4.5px; border-radius:50%;
+  background:#fff; box-shadow:0 0 0 1px rgba(0,0,0,.16), 0 1px 3px rgba(0,0,0,.22);
+  transition:transform .1s;
+}
+input[type=range]:hover::-webkit-slider-thumb{transform:scale(1.1);}
+input[type=range]:active::-webkit-slider-thumb{transform:scale(1.16); box-shadow:0 0 0 1px var(--accent), 0 1px 4px rgba(0,0,0,.25);}
+
+/* 特效瓦片（照片缩略图） */
+.fxgrid{display:grid; grid-template-columns:1fr 1fr; gap:9px;}
+.fx{
+  position:relative; display:flex; flex-direction:column; background:var(--card-bg);
+  border-radius:var(--r-md); overflow:hidden; box-shadow:var(--shadow-card);
+  transition:box-shadow .16s, transform .12s; text-align:left;
+}
+.fx .thumb{
+  height:56px; background-image:var(--photo); background-size:cover; background-position:52% 62%;
+  filter:var(--f, none); transition:filter .18s;
+}
+.fx .name{
+  display:flex; align-items:center; gap:5px; padding:6px 8px 7px; font-size:11.5px; color:var(--ink-2);
+}
+.fx .name .dot{
+  width:5px; height:5px; border-radius:50%; background:transparent; flex:none; margin-left:auto;
+}
+.fx:hover{box-shadow:var(--shadow-lift); transform:translateY(-1px);}
+.fx.on{box-shadow:0 0 0 1.5px var(--accent), 0 4px 12px rgba(4,133,247,.20);}
+.fx.on .name{color:var(--accent-ink); font-weight:600;}
+.fx.on .name .dot{background:var(--accent);}
+.fx .check{
+  position:absolute; top:6px; right:6px; width:16px; height:16px; border-radius:50%;
+  background:var(--accent); color:#fff; display:none; place-items:center;
+  box-shadow:0 1px 4px rgba(0,0,0,.28);
+}
+.fx.on .check{display:grid;}
+.fx .check svg{width:10px; height:10px; stroke:#fff; fill:none; stroke-width:2.4; stroke-linecap:round; stroke-linejoin:round;}
+
+/* 已应用 chips */
+.panel-foot{
+  flex:none; border-top:1px solid var(--line); background:#EFEFF1;
+  padding:9px 12px 10px; max-height:132px; display:flex; flex-direction:column; gap:7px;
+}
+.applied-head{display:flex; align-items:center; gap:6px; font-size:10.5px; color:#8A8A94; letter-spacing:.4px; font-weight:600;}
+.applied-head .cnt{margin-left:auto; font-weight:400; color:var(--faint); letter-spacing:0;}
+.applied-head .clear{background:none; color:var(--muted); font-size:10.5px; text-decoration:underline; text-underline-offset:2px;}
+.applied-head .clear:hover{color:var(--accent-ink);}
+.chips{display:flex; flex-wrap:wrap; gap:5px; overflow-y:auto; max-height:64px;}
+.chips::-webkit-scrollbar{width:6px;}
+.chips::-webkit-scrollbar-thumb{background:rgba(0,0,0,.14); border-radius:3px;}
+.chip-op{
+  display:inline-flex; align-items:center; gap:5px; height:22px; padding:0 4px 0 8px;
+  background:#fff; border-radius:6px; font-size:11px; color:var(--ink-2);
+  box-shadow:0 0 0 1px rgba(0,0,0,.06);
+}
+.chip-op b{font-weight:600; color:var(--accent-ink); font-variant-numeric:tabular-nums;}
+.chip-op .x{
+  width:16px; height:16px; border-radius:4px; display:grid; place-items:center; color:var(--faint);
+}
+.chip-op .x:hover{background:rgba(0,0,0,.07); color:var(--danger,#E11D48);}
+.chip-op .x svg{width:9px; height:9px; stroke:currentColor; fill:none; stroke-width:2.4; stroke-linecap:round;}
+.chips .empty{font-size:11px; color:var(--faint);}
+
+/* 历史 */
+.hist{list-style:none; margin:0; padding:0 0 4px;}
+.hist li{
+  display:flex; align-items:center; gap:8px; height:27px; padding:0 8px; border-radius:7px;
+  font-size:11.5px; color:var(--muted); cursor:pointer; transition:background .12s, color .12s;
+}
+.hist li:hover{background:rgba(0,0,0,.05); color:var(--ink-2);}
+.hist li.on{background:var(--accent-soft); color:var(--accent-ink); font-weight:600;}
+.hist .hdot{width:5px; height:5px; border-radius:50%; background:#C4C4CA; flex:none;}
+.hist li.on .hdot{background:var(--accent);}
+.hist .hnow{margin-left:auto; font-size:9.5px; color:var(--accent-ink); font-weight:600; letter-spacing:.3px;}
+.hist .empty-li{color:var(--faint); cursor:default; background:none;}
+
+/* ---------------- 画布 ---------------- */
+.stage{
+  flex:1; position:relative; min-width:0; overflow:hidden;
+  background:radial-gradient(120% 90% at 50% 34%, #26282D 0%, #17181B 58%, #121315 100%);
+}
+.stage::after{ /* 画布暗角 */
+  content:""; position:absolute; inset:0; pointer-events:none;
+  box-shadow:inset 0 0 140px rgba(0,0,0,.55);
+}
+.photo{
+  position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+  height:calc(100% - 108px); aspect-ratio:4/3; border-radius:3px;
+  box-shadow:var(--shadow-photo); overflow:hidden; background:#0B0C0E;
+}
+.photo img{
+  position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block;
+  transition:filter .16s ease, opacity .12s;
+}
+.photo img.orig{clip-path:inset(0 100% 0 0); z-index:2;}
+.photo.comparing img.orig{clip-path:inset(0 calc(100% - var(--split,50%)) 0 0);}
+.photo .splitline{
+  position:absolute; top:0; bottom:0; left:var(--split,50%); width:1.5px; background:rgba(255,255,255,.92);
+  z-index:3; display:none; box-shadow:0 0 8px rgba(0,0,0,.5); transform:translateX(-.75px);
+}
+.photo .splitline::after{
+  content:"⇄"; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+  width:30px; height:30px; border-radius:50%; background:#fff; color:#111;
+  display:grid; place-items:center; font-size:13px; box-shadow:0 2px 10px rgba(0,0,0,.45);
+}
+.photo .grain{
+  position:absolute; inset:0; z-index:1; opacity:0; pointer-events:none; mix-blend-mode:overlay;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/></filter><rect width='120' height='120' filter='url(%23n)' opacity='.5'/></svg>");
+}
+.photo .gradtint{
+  position:absolute; inset:0; z-index:1; opacity:0; pointer-events:none; mix-blend-mode:soft-light;
+  background:linear-gradient(155deg, #FF9E4F 0%, transparent 42%, #3E7BFF 100%);
+}
+.badge-orig{
+  position:absolute; top:10px; left:10px; z-index:4; display:none;
+  background:rgba(0,0,0,.62); color:#fff; font-size:10.5px; padding:3px 8px; border-radius:5px;
+  backdrop-filter:blur(6px);
+}
+.photo .lbl-before,.photo .lbl-after{
+  position:absolute; top:10px; z-index:4; display:none;
+  background:rgba(0,0,0,.58); color:#fff; font-size:10.5px; padding:3px 8px; border-radius:5px;
+  backdrop-filter:blur(6px); letter-spacing:.3px;
+}
+.photo .lbl-before{left:10px;}
+.photo .lbl-after{right:10px;}
+.photo.comparing .lbl-before,.photo.comparing .lbl-after{display:block;}
+.photo.holding .badge-orig{display:block;}
+.photo.holding img.edited{opacity:0;}
+.photo.holding img.orig{clip-path:none;}
+
+.hud{position:absolute; z-index:5; display:flex; gap:6px; align-items:center;}
+.hud.bl{left:16px; bottom:16px;}
+.hud.br{right:16px; bottom:16px;}
+.hud-chip{
+  height:26px; padding:0 10px; border-radius:7px; display:inline-flex; align-items:center; gap:6px;
+  font-size:11px; color:#CFD2D8; background:rgba(24,25,28,.72); backdrop-filter:blur(10px);
+  box-shadow:0 0 0 1px rgba(255,255,255,.08);
+  font-variant-numeric:tabular-nums;
+}
+.hud-chip svg{width:12px; height:12px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round;}
+.hud-btn{cursor:pointer; transition:background .15s, color .15s;}
+.hud-btn:hover{background:rgba(40,42,46,.92); color:#fff;}
+.hud-btn.on{background:rgba(4,133,247,.9); color:#fff; box-shadow:0 0 0 1px rgba(255,255,255,.14);}
+.hold-hint{
+  position:absolute; left:50%; bottom:18px; transform:translateX(-50%); z-index:5;
+  font-size:11px; color:rgba(255,255,255,.42); display:flex; gap:5px; align-items:center;
+}
+.hold-hint kbd{background:rgba(255,255,255,.10); border-color:rgba(255,255,255,.16); color:rgba(255,255,255,.72);}
+
+/* ---------------- 胶片条 72 ---------------- */
+.film{
+  height:var(--film-h); flex:none; display:flex; align-items:center; gap:8px; padding:0 14px;
+  background:linear-gradient(#F2F2F3,#ECECEE); border-top:1px solid var(--line); position:relative; z-index:10;
+}
+.strip{display:flex; gap:8px; align-items:center; overflow-x:auto; padding:4px 2px;}
+.strip::-webkit-scrollbar{height:0;}
+.shot{
+  position:relative; width:52px; height:52px; flex:none; border-radius:7px; overflow:hidden;
+  background-image:var(--photo); background-size:cover; box-shadow:0 0 0 1px rgba(0,0,0,.10), 0 1px 3px rgba(0,0,0,.10);
+  transition:box-shadow .15s, transform .12s; filter:none;
+}
+.shot:hover{transform:translateY(-1px);}
+.shot.cur{box-shadow:0 0 0 2px var(--accent), 0 3px 10px rgba(4,133,247,.28);}
+.shot .no{
+  position:absolute; left:3px; top:3px; min-width:15px; height:15px; padding:0 3px; border-radius:4px;
+  background:rgba(0,0,0,.55); color:#fff; font-size:9.5px; display:grid; place-items:center;
+  font-variant-numeric:tabular-nums;
+}
+.shot .tick{
+  position:absolute; right:3px; bottom:3px; width:14px; height:14px; border-radius:50%;
+  background:var(--accent); display:grid; place-items:center; box-shadow:0 1px 3px rgba(0,0,0,.3);
+}
+.shot .tick svg{width:9px; height:9px; stroke:#fff; fill:none; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round;}
+.film .sp{flex:1;}
+.film .count{font-size:11px; color:var(--muted); letter-spacing:.1px;}
+.film .count b{color:var(--ink-2); font-weight:600;}
+
+/* ---------------- 导出弹窗 ---------------- */
+.scrim{
+  position:fixed; inset:0; background:rgba(0,0,0,.32); display:none; place-items:center; z-index:90;
+  backdrop-filter:blur(1.5px);
+}
+.scrim.show{display:grid;}
+.dlg{
+  width:420px; background:#fff; border-radius:var(--r-lg); padding:18px 18px 14px;
+  box-shadow:0 24px 60px rgba(0,0,0,.30), 0 0 0 1px rgba(0,0,0,.06);
+}
+.dlg h3{margin:0 0 3px; font-size:14px;}
+.dlg p{margin:0 0 14px; font-size:11.5px; color:var(--muted); line-height:1.55;}
+.field{display:flex; align-items:center; gap:8px; margin-bottom:10px; font-size:12px; color:var(--ink-2);}
+.field label{width:64px; color:var(--muted);}
+.field input{
+  flex:1; height:30px; padding:0 9px; border-radius:7px; border:1px solid var(--line-strong);
+  font:inherit; font-size:12px; color:var(--ink); background:#fff;
+}
+.field input:focus{outline:none; border-color:var(--accent); box-shadow:0 0 0 3px rgba(4,133,247,.14);}
+.dlg .foot{display:flex; justify-content:flex-end; gap:8px; margin-top:14px;}
+
+/* ---------------- 标注层 ---------------- */
+.anno{position:fixed; inset:0; pointer-events:none; z-index:80; display:none;}
+.anno.show{display:block;}
+.anno .box{position:absolute; border:1px dashed rgba(255,90,90,.9); background:rgba(255,90,90,.06);}
+.anno .tag{
+  position:absolute; background:#FF4D4D; color:#fff; font-size:10px; padding:1px 6px; border-radius:4px;
+  font-variant-numeric:tabular-nums; transform:translate(-50%,-50%); white-space:nowrap;
+  box-shadow:0 1px 4px rgba(0,0,0,.35);
+}
+.anno-toggle{
+  position:fixed; right:16px; top:64px; z-index:85; height:26px; padding:0 10px; border-radius:7px;
+  font-size:11px; color:#fff; background:rgba(24,25,28,.72); backdrop-filter:blur(8px);
+  box-shadow:0 0 0 1px rgba(255,255,255,.10);
+}
+.anno-toggle:hover{background:rgba(40,42,46,.9);}
+.anno-toggle.on{background:#FF4D4D;}
+
+/* 极小屏兜底 */
+@media (max-width:1180px){ :root{--panel-w:272px;} }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ================= 顶栏 ================= -->
+  <header class="topbar">
+    <button class="iconbtn" title="返回图库（Esc）">
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+
+    <div class="titlewrap">
+      <div class="title">IMG_1248.heic<span class="dim">· 照片编辑</span></div>
+      <div class="meta">4032 × 3024 · 4.2 MB · 索引 #1248</div>
+    </div>
+    <span class="dirty" id="dirty">未保存的修改</span>
+
+    <div class="spacer"></div>
+
+    <button class="iconbtn" id="undo" title="撤销 ⌘Z"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12H8"/></svg></button>
+    <button class="iconbtn" id="redo" title="重做 ⌘⇧Z"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 000 12h6"/></svg></button>
+    <div class="divider"></div>
+    <button class="iconbtn" title="逆时针旋转 90°"><svg viewBox="0 0 24 24"><path d="M4 9h11a5 5 0 010 10H9"/><path d="M8 5L4 9l4 4"/></svg></button>
+    <button class="iconbtn" title="水平翻转 ⌘⇧H"><svg viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M8 7H5l3 10H5"/><path d="M16 7h3l-3 10h3"/></svg></button>
+    <div class="divider"></div>
+
+    <button class="btn ghost" id="reset">复位</button>
+    <button class="btn" id="exportBtn">导出副本…</button>
+    <button class="btn primary" id="saveBtn">保存</button>
+  </header>
+
+  <!-- ================= 主体 ================= -->
+  <div class="body">
+
+    <!-- ---------- 左栏 ---------- -->
+    <aside class="panel">
+      <div class="tabs" id="tabs">
+        <div class="ind" id="tabInd"></div>
+        <button class="on" data-tab="0">基本修正</button>
+        <button data-tab="1">微调</button>
+        <button data-tab="2">特效</button>
+      </div>
+
+      <div class="scroll" id="scroll">
+
+        <!-- 基本修正 -->
+        <section class="page" data-page="0">
+          <div class="sect"><h4>调整</h4><span class="n">7 项</span></div>
+          <div class="tools">
+            <button class="tool"><svg viewBox="0 0 24 24"><path d="M6 3v16M18 5v16"/><path d="M3 6h18M3 18h18"/></svg>剪裁</button>
+            <button class="tool"><svg viewBox="0 0 24 24"><path d="M4 20L20 4"/><path d="M4 20h10"/><circle cx="19" cy="5" r="2"/></svg>拉直</button>
+            <button class="tool"><svg viewBox="0 0 24 24"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>红眼</button>
+            <button class="tool"><svg viewBox="0 0 24 24"><path d="M4 20l7-7"/><path d="M14 4l6 6-8 8-6-6z"/><path d="M12 6l6 6"/></svg>修复</button>
+            <button class="tool"><svg viewBox="0 0 24 24"><path d="M5 5h14v9H5z"/><path d="M12 14v6M8 20h8"/></svg>文本</button>
+            <button class="tool"><svg viewBox="0 0 24 24"><path d="M4 18l6-12 5 9 3-4 2 7z"/><circle cx="18" cy="6" r="1.6"/></svg>自动对比度</button>
+            <button class="tool wide"><svg viewBox="0 0 24 24"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg>自动调色</button>
+          </div>
+
+          <div class="sect" style="margin-top:16px"><h4>光线</h4><span class="n">1 项</span></div>
+          <div class="sld" data-k="fill">
+            <div class="sldhead">
+              <span class="lab">补光</span>
+              <button class="reset" title="回中"><svg viewBox="0 0 24 24"><path d="M4 4v6h6"/><path d="M4 10a8 8 0 103-6"/></svg></button>
+              <span class="val">0</span>
+            </div>
+            <input type="range" min="-100" max="100" value="0" data-k="fill">
+          </div>
+
+          <div class="sect" style="margin-top:16px"><h4>旋转与翻转</h4><span class="n">4 项</span></div>
+          <div class="tools">
+            <button class="tool"><svg viewBox="0 0 24 24"><path d="M4 9h11a5 5 0 010 10H9"/><path d="M8 5L4 9l4 4"/></svg>左转 90°</button>
+            <button class="tool"><svg viewBox="0 0 24 24"><path d="M20 9H9a5 5 0 000 10h6"/><path d="M16 5l4 4-4 4"/></svg>右转 90°</button>
+            <button class="tool"><svg viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M8 7H5l3 10H5"/><path d="M16 7h3l-3 10h3"/></svg>水平翻转</button>
+            <button class="tool"><svg viewBox="0 0 24 24"><path d="M3 12h18"/><path d="M7 8V5l10 3V5"/><path d="M7 16v3l10-3v3"/></svg>垂直翻转</button>
+          </div>
+
+          <div class="sect" style="margin-top:16px"><h4>历史</h4><span class="n" id="histN">1 步</span></div>
+          <ol class="hist" id="hist"></ol>
+        </section>
+
+        <!-- 微调 -->
+        <section class="page" data-page="1" hidden>
+          <div class="sect"><h4>微调</h4><span class="n">5 项</span></div>
+          <div class="sld" data-k="fill">
+            <div class="sldhead"><span class="lab">补光</span>
+              <button class="reset" title="回中"><svg viewBox="0 0 24 24"><path d="M4 4v6h6"/><path d="M4 10a8 8 0 103-6"/></svg></button>
+              <span class="val">0</span></div>
+            <input type="range" min="-100" max="100" value="0">
+          </div>
+          <div class="sld" data-k="high">
+            <div class="sldhead"><span class="lab">高光</span>
+              <button class="reset" title="回中"><svg viewBox="0 0 24 24"><path d="M4 4v6h6"/><path d="M4 10a8 8 0 103-6"/></svg></button>
+              <span class="val">0</span></div>
+            <input type="range" min="-100" max="100" value="0">
+          </div>
+          <div class="sld" data-k="shadow">
+            <div class="sldhead"><span class="lab">阴影</span>
+              <button class="reset" title="回中"><svg viewBox="0 0 24 24"><path d="M4 4v6h6"/><path d="M4 10a8 8 0 103-6"/></svg></button>
+              <span class="val">0</span></div>
+            <input type="range" min="-100" max="100" value="0">
+          </div>
+          <div class="sld" data-k="temp">
+            <div class="sldhead"><span class="lab">色温</span>
+              <button class="reset" title="回中"><svg viewBox="0 0 24 24"><path d="M4 4v6h6"/><path d="M4 10a8 8 0 103-6"/></svg></button>
+              <span class="val">0</span></div>
+            <input type="range" min="-100" max="100" value="0">
+          </div>
+          <div class="sld" data-k="tint">
+            <div class="sldhead"><span class="lab">色调</span>
+              <button class="reset" title="回中"><svg viewBox="0 0 24 24"><path d="M4 4v6h6"/><path d="M4 10a8 8 0 103-6"/></svg></button>
+              <span class="val">0</span></div>
+            <input type="range" min="-100" max="100" value="0">
+          </div>
+
+          <div class="sect" style="margin-top:14px"><h4>白平衡</h4></div>
+          <button class="tool wide" style="height:40px">
+            <svg viewBox="0 0 24 24"><path d="M12 3v6"/><path d="M6 9h12l-2 5a4.5 4.5 0 01-8 0z"/><path d="M9 21h6"/></svg>
+            点选中性色
+          </button>
+          <p class="note" style="margin:8px 2px 0; font-size:10.5px; color:var(--faint); line-height:1.6">
+            点画面里应为灰或白的位置，用一次点击修正偏色。
+          </p>
+        </section>
+
+        <!-- 特效 -->
+        <section class="page" data-page="2" hidden>
+          <div class="sect"><h4>特效</h4><span class="n">12 项 · 已用 <b class="used" id="fxUsed">0</b></span></div>
+          <div class="fxgrid" id="fxgrid"></div>
+          <p class="note" style="margin:10px 2px 0; font-size:10.5px; color:var(--faint); line-height:1.6">
+            缩略图是这张照片本身的预览。点一次应用，再点一次撤销。
+          </p>
+        </section>
+
+      </div>
+
+      <!-- 已应用 -->
+      <div class="panel-foot">
+        <div class="applied-head">
+          <span>已应用</span><span class="cnt" id="opCnt">0 项</span>
+          <button class="clear" id="clearAll">全部清除</button>
+        </div>
+        <div class="chips" id="chips"><span class="empty">还没有调整</span></div>
+      </div>
+    </aside>
+
+    <!-- ---------- 画布 ---------- -->
+    <main class="stage" id="stage">
+      <div class="photo" id="photo">
+        <img class="edited" id="imgEdited" src="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%221200%22%20height%3D%22900%22%20viewBox%3D%220%200%201200%20900%22%3E%0A%3Cdefs%3E%0A%3ClinearGradient%20id%3D%22sky%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%231B2A41%22%2F%3E%3Cstop%20offset%3D%22.35%22%20stop-color%3D%22%234A4E69%22%2F%3E%0A%3Cstop%20offset%3D%22.62%22%20stop-color%3D%22%23C9856B%22%2F%3E%3Cstop%20offset%3D%22.78%22%20stop-color%3D%22%23F2B880%22%2F%3E%0A%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23FCE1B6%22%2F%3E%3C%2FlinearGradient%3E%0A%3ClinearGradient%20id%3D%22water%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23E8B48B%22%2F%3E%3Cstop%20offset%3D%22.18%22%20stop-color%3D%22%239C7A74%22%2F%3E%0A%3Cstop%20offset%3D%22.55%22%20stop-color%3D%22%233E4457%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2322252F%22%2F%3E%3C%2FlinearGradient%3E%0A%3ClinearGradient%20id%3D%22m1%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%232B3445%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%233C4757%22%2F%3E%3C%2FlinearGradient%3E%0A%3ClinearGradient%20id%3D%22m2%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23151A24%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23232A36%22%2F%3E%3C%2FlinearGradient%3E%0A%3CradialGradient%20id%3D%22sun%22%20cx%3D%22.5%22%20cy%3D%22.5%22%20r%3D%22.5%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23FFF6DC%22%2F%3E%3Cstop%20offset%3D%22.45%22%20stop-color%3D%22%23FFD79A%22%20stop-opacity%3D%22.95%22%2F%3E%0A%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23FFB86B%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%0A%3ClinearGradient%20id%3D%22haze%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23F6C898%22%20stop-opacity%3D%22.0%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23F6C898%22%20stop-opacity%3D%22.38%22%2F%3E%3C%2FlinearGradient%3E%0A%3C%2Fdefs%3E%0A%3Crect%20width%3D%221200%22%20height%3D%22900%22%20fill%3D%22url%28%23sky%29%22%2F%3E%0A%3Ccircle%20cx%3D%22760%22%20cy%3D%22500%22%20r%3D%22230%22%20fill%3D%22url%28%23sun%29%22%2F%3E%0A%3Ccircle%20cx%3D%22760%22%20cy%3D%22498%22%20r%3D%2246%22%20fill%3D%22%23FFF3D2%22%20opacity%3D%22.95%22%2F%3E%0A%3Cg%20fill%3D%22%231A2230%22%20opacity%3D%22.55%22%3E%0A%3Cpath%20d%3D%22M0%20560%20L180%20470%20L300%20540%20L430%20455%20L560%20545%20L700%20495%20L820%20560%20L950%20500%20L1080%20555%20L1200%20505%20L1200%20620%20L0%20620Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Cpath%20d%3D%22M0%20600%20L140%20520%20L250%20575%20L360%20505%20L470%20580%20L600%20520%20L720%20590%20L860%20530%20L1000%20595%20L1120%20545%20L1200%20590%20L1200%20660%20L0%20660Z%22%20fill%3D%22url%28%23m1%29%22%2F%3E%0A%3Cg%20fill%3D%22%23FFFFFF%22%20opacity%3D%22.16%22%3E%0A%3Cpath%20d%3D%22M360%20505%20L392%20528%20L372%20526%20L356%20536%20L344%20522Z%22%2F%3E%0A%3Cpath%20d%3D%22M860%20530%20L888%20552%20L868%20549%20L854%20558%20L846%20546Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Crect%20y%3D%22640%22%20width%3D%221200%22%20height%3D%2226%22%20fill%3D%22url%28%23haze%29%22%2F%3E%0A%3Cpath%20d%3D%22M0%20660%20L1200%20660%20L1200%20900%20L0%20900Z%22%20fill%3D%22url%28%23water%29%22%2F%3E%0A%3Cg%20opacity%3D%22.5%22%3E%0A%3Crect%20x%3D%22640%22%20y%3D%22676%22%20width%3D%22240%22%20height%3D%224%22%20rx%3D%222%22%20fill%3D%22%23FFE0B2%22%2F%3E%0A%3Crect%20x%3D%22690%22%20y%3D%22700%22%20width%3D%22150%22%20height%3D%223%22%20rx%3D%221.5%22%20fill%3D%22%23FFD9A5%22%20opacity%3D%22.7%22%2F%3E%0A%3Crect%20x%3D%22620%22%20y%3D%22722%22%20width%3D%22290%22%20height%3D%222.5%22%20rx%3D%221.2%22%20fill%3D%22%23FFD9A5%22%20opacity%3D%22.45%22%2F%3E%0A%3Crect%20x%3D%22700%22%20y%3D%22748%22%20width%3D%22180%22%20height%3D%222%22%20rx%3D%221%22%20fill%3D%22%23E9C9A6%22%20opacity%3D%22.35%22%2F%3E%0A%3C%2Fg%3E%0A%3Cpath%20d%3D%22M0%20640%20L170%20630%20L300%20646%20L430%20636%20L560%20652%20L1200%20646%20L1200%20690%20L0%20690Z%22%20fill%3D%22%2310141B%22%20opacity%3D%22.9%22%2F%3E%0A%3Cg%20fill%3D%22%230B0E13%22%3E%0A%3Cpath%20d%3D%22M0%20690%20L120%20668%20L210%20690%20L300%20676%20L380%20700%20L300%20900%20L0%20900Z%22%2F%3E%0A%3Cpath%20d%3D%22M1200%20700%20L1090%20682%20L1000%20706%20L930%20692%20L860%20720%20L1000%20900%20L1200%20900Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20stroke%3D%22%230B0E13%22%20stroke-width%3D%225%22%20stroke-linecap%3D%22round%22%20fill%3D%22none%22%20opacity%3D%22.8%22%3E%0A%3Cpath%20d%3D%22M1010%20700%20L1010%20900%22%2F%3E%3Cpath%20d%3D%22M1050%20690%20L1050%20900%22%2F%3E%3Cpath%20d%3D%22M1090%20706%20L1090%20900%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20fill%3D%22%231B2029%22%20opacity%3D%22.85%22%3E%0A%3Cpath%20d%3D%22M0%20806%20L90%20792%20L150%20830%20L240%20800%20L330%20846%20L240%20900%20L0%20900Z%22%2F%3E%0A%3Cpath%20d%3D%22M1200%20812%20L1110%20798%20L1040%20840%20L950%20806%20L870%20854%20L980%20900%20L1200%20900Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20stroke%3D%22%232B3240%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20opacity%3D%22.6%22%3E%0A%3Cpath%20d%3D%22M420%20770%20C470%20764%20500%20770%20540%20766%22%2F%3E%0A%3Cpath%20d%3D%22M600%20792%20C650%20786%20690%20792%20730%20788%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20fill%3D%22%230B0E13%22%20opacity%3D%22.75%22%3E%0A%3Cpath%20d%3D%22M470%20300%20q10%20-8%2020%200%20q-10%20-3%20-20%200Z%22%2F%3E%3Cpath%20d%3D%22M500%20288%20q9%20-7%2018%200%20q-9%20-3%20-18%200Z%22%2F%3E%0A%3C%2Fg%3E%0A%3C%2Fsvg%3E" alt="">
+        <img class="orig" id="imgOrig" src="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%221200%22%20height%3D%22900%22%20viewBox%3D%220%200%201200%20900%22%3E%0A%3Cdefs%3E%0A%3ClinearGradient%20id%3D%22sky%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%231B2A41%22%2F%3E%3Cstop%20offset%3D%22.35%22%20stop-color%3D%22%234A4E69%22%2F%3E%0A%3Cstop%20offset%3D%22.62%22%20stop-color%3D%22%23C9856B%22%2F%3E%3Cstop%20offset%3D%22.78%22%20stop-color%3D%22%23F2B880%22%2F%3E%0A%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23FCE1B6%22%2F%3E%3C%2FlinearGradient%3E%0A%3ClinearGradient%20id%3D%22water%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23E8B48B%22%2F%3E%3Cstop%20offset%3D%22.18%22%20stop-color%3D%22%239C7A74%22%2F%3E%0A%3Cstop%20offset%3D%22.55%22%20stop-color%3D%22%233E4457%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2322252F%22%2F%3E%3C%2FlinearGradient%3E%0A%3ClinearGradient%20id%3D%22m1%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%232B3445%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%233C4757%22%2F%3E%3C%2FlinearGradient%3E%0A%3ClinearGradient%20id%3D%22m2%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23151A24%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23232A36%22%2F%3E%3C%2FlinearGradient%3E%0A%3CradialGradient%20id%3D%22sun%22%20cx%3D%22.5%22%20cy%3D%22.5%22%20r%3D%22.5%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23FFF6DC%22%2F%3E%3Cstop%20offset%3D%22.45%22%20stop-color%3D%22%23FFD79A%22%20stop-opacity%3D%22.95%22%2F%3E%0A%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23FFB86B%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%0A%3ClinearGradient%20id%3D%22haze%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%0A%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23F6C898%22%20stop-opacity%3D%22.0%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23F6C898%22%20stop-opacity%3D%22.38%22%2F%3E%3C%2FlinearGradient%3E%0A%3C%2Fdefs%3E%0A%3Crect%20width%3D%221200%22%20height%3D%22900%22%20fill%3D%22url%28%23sky%29%22%2F%3E%0A%3Ccircle%20cx%3D%22760%22%20cy%3D%22500%22%20r%3D%22230%22%20fill%3D%22url%28%23sun%29%22%2F%3E%0A%3Ccircle%20cx%3D%22760%22%20cy%3D%22498%22%20r%3D%2246%22%20fill%3D%22%23FFF3D2%22%20opacity%3D%22.95%22%2F%3E%0A%3Cg%20fill%3D%22%231A2230%22%20opacity%3D%22.55%22%3E%0A%3Cpath%20d%3D%22M0%20560%20L180%20470%20L300%20540%20L430%20455%20L560%20545%20L700%20495%20L820%20560%20L950%20500%20L1080%20555%20L1200%20505%20L1200%20620%20L0%20620Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Cpath%20d%3D%22M0%20600%20L140%20520%20L250%20575%20L360%20505%20L470%20580%20L600%20520%20L720%20590%20L860%20530%20L1000%20595%20L1120%20545%20L1200%20590%20L1200%20660%20L0%20660Z%22%20fill%3D%22url%28%23m1%29%22%2F%3E%0A%3Cg%20fill%3D%22%23FFFFFF%22%20opacity%3D%22.16%22%3E%0A%3Cpath%20d%3D%22M360%20505%20L392%20528%20L372%20526%20L356%20536%20L344%20522Z%22%2F%3E%0A%3Cpath%20d%3D%22M860%20530%20L888%20552%20L868%20549%20L854%20558%20L846%20546Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Crect%20y%3D%22640%22%20width%3D%221200%22%20height%3D%2226%22%20fill%3D%22url%28%23haze%29%22%2F%3E%0A%3Cpath%20d%3D%22M0%20660%20L1200%20660%20L1200%20900%20L0%20900Z%22%20fill%3D%22url%28%23water%29%22%2F%3E%0A%3Cg%20opacity%3D%22.5%22%3E%0A%3Crect%20x%3D%22640%22%20y%3D%22676%22%20width%3D%22240%22%20height%3D%224%22%20rx%3D%222%22%20fill%3D%22%23FFE0B2%22%2F%3E%0A%3Crect%20x%3D%22690%22%20y%3D%22700%22%20width%3D%22150%22%20height%3D%223%22%20rx%3D%221.5%22%20fill%3D%22%23FFD9A5%22%20opacity%3D%22.7%22%2F%3E%0A%3Crect%20x%3D%22620%22%20y%3D%22722%22%20width%3D%22290%22%20height%3D%222.5%22%20rx%3D%221.2%22%20fill%3D%22%23FFD9A5%22%20opacity%3D%22.45%22%2F%3E%0A%3Crect%20x%3D%22700%22%20y%3D%22748%22%20width%3D%22180%22%20height%3D%222%22%20rx%3D%221%22%20fill%3D%22%23E9C9A6%22%20opacity%3D%22.35%22%2F%3E%0A%3C%2Fg%3E%0A%3Cpath%20d%3D%22M0%20640%20L170%20630%20L300%20646%20L430%20636%20L560%20652%20L1200%20646%20L1200%20690%20L0%20690Z%22%20fill%3D%22%2310141B%22%20opacity%3D%22.9%22%2F%3E%0A%3Cg%20fill%3D%22%230B0E13%22%3E%0A%3Cpath%20d%3D%22M0%20690%20L120%20668%20L210%20690%20L300%20676%20L380%20700%20L300%20900%20L0%20900Z%22%2F%3E%0A%3Cpath%20d%3D%22M1200%20700%20L1090%20682%20L1000%20706%20L930%20692%20L860%20720%20L1000%20900%20L1200%20900Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20stroke%3D%22%230B0E13%22%20stroke-width%3D%225%22%20stroke-linecap%3D%22round%22%20fill%3D%22none%22%20opacity%3D%22.8%22%3E%0A%3Cpath%20d%3D%22M1010%20700%20L1010%20900%22%2F%3E%3Cpath%20d%3D%22M1050%20690%20L1050%20900%22%2F%3E%3Cpath%20d%3D%22M1090%20706%20L1090%20900%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20fill%3D%22%231B2029%22%20opacity%3D%22.85%22%3E%0A%3Cpath%20d%3D%22M0%20806%20L90%20792%20L150%20830%20L240%20800%20L330%20846%20L240%20900%20L0%20900Z%22%2F%3E%0A%3Cpath%20d%3D%22M1200%20812%20L1110%20798%20L1040%20840%20L950%20806%20L870%20854%20L980%20900%20L1200%20900Z%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20stroke%3D%22%232B3240%22%20stroke-width%3D%222%22%20fill%3D%22none%22%20opacity%3D%22.6%22%3E%0A%3Cpath%20d%3D%22M420%20770%20C470%20764%20500%20770%20540%20766%22%2F%3E%0A%3Cpath%20d%3D%22M600%20792%20C650%20786%20690%20792%20730%20788%22%2F%3E%0A%3C%2Fg%3E%0A%3Cg%20fill%3D%22%230B0E13%22%20opacity%3D%22.75%22%3E%0A%3Cpath%20d%3D%22M470%20300%20q10%20-8%2020%200%20q-10%20-3%20-20%200Z%22%2F%3E%3Cpath%20d%3D%22M500%20288%20q9%20-7%2018%200%20q-9%20-3%20-18%200Z%22%2F%3E%0A%3C%2Fg%3E%0A%3C%2Fsvg%3E" alt="">
+        <div class="grain" id="grain"></div>
+        <div class="gradtint" id="gradtint"></div>
+        <div class="splitline" id="splitline"></div>
+        <span class="badge-orig">原图 · 未修改</span>
+        <span class="lbl-before">修改前</span>
+        <span class="lbl-after">修改后</span>
+      </div>
+
+      <div class="hud bl">
+        <span class="hud-chip"><svg viewBox="0 0 24 24"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/></svg>适合窗口 · 62%</span>
+      </div>
+      <div class="hud br">
+        <button class="hud-chip hud-btn" id="compareBtn" title="按住 \ 或拖动中缝对比原图">对比 <kbd>\</kbd></button>
+      </div>
+      <div class="hold-hint">按住 <kbd>空格</kbd> 看原图</div>
+    </main>
+  </div>
+
+  <!-- ================= 胶片条 ================= -->
+  <footer class="film">
+    <div class="strip" id="strip"></div>
+    <span class="sp"></span>
+    <span class="count">已选 <b>3</b> 张 · 编辑将一起应用</span>
+  </footer>
+</div>
+
+<!-- 导出弹窗 -->
+<div class="scrim" id="scrim">
+  <div class="dlg" role="dialog" aria-modal="true">
+    <h3>导出副本</h3>
+    <p>原照片不改动，结果写到新文件，照片目录不写入任何东西。</p>
+    <div class="field"><label>长边上限</label><input id="maxEdge" type="number" value="0" min="0" max="16384"><span style="color:var(--faint);font-size:11px">px（0 = 原尺寸）</span></div>
+    <div class="field"><label>水印文字</label><input id="wm" type="text" placeholder="留空则不加"></div>
+    <div class="foot">
+      <button class="btn ghost" id="dlgCancel">取消</button>
+      <button class="btn primary" id="dlgOk">选择位置并保存…</button>
+    </div>
+  </div>
+</div>
+
+<!-- 标注层 -->
+<div class="anno" id="anno">
+  <div class="box" style="left:0;top:0;right:0;height:52px"></div>
+  <div class="tag" style="left:50%;top:26px">顶栏 52</div>
+  <div class="box" style="left:0;top:52px;bottom:72px;width:300px"></div>
+  <div class="tag" style="left:150px;top:50%">左栏 300</div>
+  <div class="box" style="left:0;bottom:0;right:0;height:72px"></div>
+  <div class="tag" style="left:50%;bottom:36px">胶片条 72</div>
+</div>
+<button class="anno-toggle" id="annoToggle">标注</button>
+
+<script>
+/* ============================ 数据 ============================ */
+const FX = [
+  {id:'sharpen',     name:'锐化',     f:'contrast(1.14) saturate(1.06)'},
+  {id:'sepia',       name:'褐色',     f:'sepia(.62) contrast(1.02)'},
+  {id:'bw',          name:'黑白',     f:'grayscale(1) contrast(1.05)'},
+  {id:'warm',        name:'暖化',     f:'sepia(.22) saturate(1.22) hue-rotate(-10deg)'},
+  {id:'grain',       name:'胶片颗粒', f:'contrast(1.06) saturate(.94) brightness(.98)'},
+  {id:'tint',        name:'着色',     f:'hue-rotate(22deg) saturate(1.35)'},
+  {id:'saturation',  name:'饱和度',   f:'saturate(1.65)'},
+  {id:'softfocus',   name:'柔焦',     f:'blur(.7px) saturate(1.05) brightness(1.04)'},
+  {id:'glow',        name:'辉光',     f:'brightness(1.09) saturate(1.12) contrast(.96)'},
+  {id:'filterbw',    name:'滤镜黑白', f:'grayscale(1) contrast(1.3) brightness(1.05)'},
+  {id:'partialbw',   name:'局部黑白', f:'grayscale(.55) contrast(1.05)'},
+  {id:'gradtint',    name:'渐变着色', f:'saturate(1.08)'}
+];
+
+const SLIDERS = {
+  fill:   v => `brightness(${(1 + v/300).toFixed(3)})`,
+  high:   v => `contrast(${(1 + v/420).toFixed(3)})`,
+  shadow: v => `brightness(${(1 + v/520).toFixed(3)})`,
+  temp:   v => `sepia(${(Math.max(v,0)/260).toFixed(3)}) hue-rotate(${(v/6).toFixed(1)}deg)`,
+  tint:   v => `hue-rotate(${(v/4).toFixed(1)}deg) saturate(${(1 + Math.abs(v)/400).toFixed(3)})`
+};
+const SLIDER_LABEL = {fill:'补光', high:'高光', shadow:'阴影', temp:'色温', tint:'色调'};
+
+/* ============================ 状态 ============================ */
+const state = {sliders:{fill:0,high:0,shadow:0,temp:0,tint:0}, fx:[], history:[], ptr:-1};
+
+function snapshot(){
+  return JSON.stringify({s:state.sliders, f:state.fx});
+}
+function pushHistory(label){
+  state.history = state.history.slice(0, state.ptr + 1);
+  state.history.push({label, snap: snapshot()});
+  state.ptr = state.history.length - 1;
+}
+function applySnapshot(snap){
+  const o = JSON.parse(snap);
+  state.sliders = o.s; state.fx = o.f;
+  syncSliders(); renderFx(); render();
+}
+
+/* ============================ 渲染 ============================ */
+const $ = s => document.querySelector(s);
+const imgEdited = $('#imgEdited');
+
+function filterString(){
+  let parts = [];
+  for (const k of Object.keys(state.sliders)){
+    const v = state.sliders[k];
+    if (v) parts.push(SLIDERS[k](v));
+  }
+  for (const id of state.fx){
+    const fx = FX.find(f => f.id === id);
+    if (fx && fx.f) parts.push(fx.f);
+  }
+  return parts.length ? parts.join(' ') : 'none';
+}
+
+function render(){
+  imgEdited.style.filter = filterString();
+  $('#grain').style.opacity = state.fx.includes('grain') ? '1' : '0';
+  $('#gradtint').style.opacity = state.fx.includes('gradtint') ? '.55' : '0';
+  renderChips();
+  renderHistory();
+  const dirty = state.fx.length > 0 || Object.values(state.sliders).some(v => v !== 0);
+  $('#dirty').style.display = dirty ? '' : 'none';
+  $('#saveBtn').disabled = !dirty;
+  $('#undo').disabled = state.ptr <= 0;
+  $('#redo').disabled = state.ptr >= state.history.length - 1;
+  $('#fxUsed').textContent = state.fx.length;
+}
+
+function renderChips(){
+  const box = $('#chips');
+  const items = [];
+  for (const k of Object.keys(state.sliders)){
+    const v = state.sliders[k];
+    if (!v) continue;
+    const shown = k === 'temp' ? (v * 1.8).toFixed(0) + 'K' : (v > 0 ? '+' : '') + v;
+    items.push(`<span class="chip-op" data-kind="s" data-k="${k}">${SLIDER_LABEL[k]} <b>${shown}</b>
+      <button class="x" title="撤销这一项"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span>`);
+  }
+  for (const id of state.fx){
+    const fx = FX.find(f => f.id === id);
+    items.push(`<span class="chip-op" data-kind="f" data-k="${id}">${fx.name}
+      <button class="x" title="撤销这一项"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span>`);
+  }
+  box.innerHTML = items.length ? items.join('') : '<span class="empty">还没有调整</span>';
+  $('#opCnt').textContent = items.length + ' 项';
+  box.querySelectorAll('.x').forEach(b => b.addEventListener('click', e => {
+    const chip = e.target.closest('.chip-op');
+    const k = chip.dataset.k;
+    if (chip.dataset.kind === 's'){ state.sliders[k] = 0; syncSliders(); }
+    else { state.fx = state.fx.filter(x => x !== k); renderFx(); }
+    pushHistory('撤销 ' + (chip.dataset.kind === 's' ? SLIDER_LABEL[k] : FX.find(f=>f.id===k).name));
+    render();
+  }));
+}
+
+function renderHistory(){
+  const ol = $('#hist');
+  const rows = [];
+  for (let i = state.ptr; i >= 0; i--){
+    const h = state.history[i];
+    rows.push(`<li class="${i === state.ptr ? 'on' : ''}" data-i="${i}">
+      <span class="hdot"></span><span class="hname">${h.label}</span>
+      ${i === state.ptr ? '<span class="hnow">当前</span>' : ''}
+    </li>`);
+  }
+  ol.innerHTML = rows.join('') || '<li class="empty-li">还没有操作</li>';
+  $('#histN').textContent = state.history.length + ' 步';
+  ol.querySelectorAll('li[data-i]').forEach(li => li.addEventListener('click', () => {
+    state.ptr = +li.dataset.i; applySnapshot(state.history[state.ptr].snap); render();
+  }));
+}
+
+function syncSliders(){
+  document.querySelectorAll('.sld').forEach(row => {
+    const input = row.querySelector('input');
+    const k = row.dataset.k || input.dataset.k;
+    if (!k) return;
+    const v = state.sliders[k];
+    input.value = v;
+    row.classList.toggle('mod', v !== 0);
+    row.querySelector('.val').textContent = (v > 0 ? '+' : '') + v;
+    input.style.setProperty('--p', ((v + 100) / 2) + '%');
+  });
+}
+
+function renderFx(){
+  const grid = $('#fxgrid');
+  if (grid.childElementCount !== FX.length){
+    grid.innerHTML = FX.map(fx => `
+      <button class="fx" data-id="${fx.id}">
+        <span class="thumb" style="--f:${fx.f}"></span>
+        <span class="name">${fx.name}</span>
+        <span class="check"><svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg></span>
+      </button>`).join('');
+    grid.querySelectorAll('.fx').forEach(btn => btn.addEventListener('click', () => {
+      const id = btn.dataset.id;
+      if (state.fx.includes(id)) state.fx = state.fx.filter(x => x !== id);
+      else state.fx.push(id);
+      renderFx(); pushHistory((state.fx.includes(id) ? '应用 ' : '撤销 ') + FX.find(f=>f.id===id).name); render();
+    }));
+  }
+  grid.querySelectorAll('.fx').forEach(b => b.classList.toggle('on', state.fx.includes(b.dataset.id)));
+}
+
+/* ============================ 交互 ============================ */
+/* 滑杆 */
+document.querySelectorAll('.sld').forEach(row => {
+  const input = row.querySelector('input');
+  const k = row.dataset.k || input.dataset.k;
+  if (!k) return;
+  input.addEventListener('input', () => {
+    state.sliders[k] = +input.value;
+    row.classList.toggle('mod', +input.value !== 0);
+    row.querySelector('.val').textContent = (+input.value > 0 ? '+' : '') + input.value;
+    input.style.setProperty('--p', ((+input.value + 100) / 2) + '%');
+    render();
+  });
+  input.addEventListener('change', () => {
+    pushHistory(`${SLIDER_LABEL[k]} ${(+input.value > 0 ? '+' : '') + input.value}`);
+    render();
+  });
+  const rst = row.querySelector('.reset');
+  if (rst) rst.addEventListener('click', () => {
+    state.sliders[k] = 0; syncSliders();
+    pushHistory('复位 ' + SLIDER_LABEL[k]); render();
+  });
+});
+
+/* 标签页 */
+const tabInd = $('#tabInd');
+document.querySelectorAll('#tabs button').forEach((b, i) => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('#tabs button').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    tabInd.style.transform = `translateX(${i * 100}%)`;
+    document.querySelectorAll('.page').forEach(p => p.hidden = p.dataset.page !== b.dataset.tab);
+  });
+});
+
+/* 撤销 / 重做 / 复位 / 清除 */
+$('#undo').addEventListener('click', () => {
+  if (state.ptr <= 0) return;
+  state.ptr--; applySnapshot(state.history[state.ptr].snap); render();
+});
+$('#redo').addEventListener('click', () => {
+  if (state.ptr >= state.history.length - 1) return;
+  state.ptr++; applySnapshot(state.history[state.ptr].snap); render();
+});
+$('#reset').addEventListener('click', () => {
+  state.sliders = {fill:0,high:0,shadow:0,temp:0,tint:0}; state.fx = [];
+  syncSliders(); renderFx(); pushHistory('复位全部'); render();
+});
+$('#clearAll').addEventListener('click', () => {
+  state.sliders = {fill:0,high:0,shadow:0,temp:0,tint:0}; state.fx = [];
+  syncSliders(); renderFx(); pushHistory('清除全部调整'); render();
+});
+
+/* 按住空格看原图 / 按 \ 开关对比 */
+const photo = $('#photo');
+let splitOn = false;
+function setSplit(on){
+  splitOn = on;
+  $('#splitline').style.display = on ? 'block' : 'none';
+  photo.classList.toggle('comparing', on);
+  $('#compareBtn').classList.toggle('on', on);
+  if (!on) photo.style.setProperty('--split', '50%');
+}
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' && !e.repeat && document.activeElement.tagName !== 'INPUT'){
+    e.preventDefault(); photo.classList.add('holding');
+  }
+  if (e.key === '\\'){ e.preventDefault(); setSplit(!splitOn); }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z'){
+    e.preventDefault(); (e.shiftKey ? $('#redo') : $('#undo')).click();
+  }
+});
+document.addEventListener('keyup', e => {
+  if (e.code === 'Space') photo.classList.remove('holding');
+});
+$('#compareBtn').addEventListener('click', () => setSplit(!splitOn));
+
+/* 拖动中缝 */
+let dragging = false;
+$('#stage').addEventListener('pointerdown', e => {
+  if (!splitOn) return;
+  const r = photo.getBoundingClientRect();
+  if (e.clientX < r.left - 6 || e.clientX > r.right + 6) return;
+  dragging = true;
+  moveSplit(e);
+  $('#stage').setPointerCapture(e.pointerId);
+});
+$('#stage').addEventListener('pointermove', e => { if (dragging) moveSplit(e); });
+$('#stage').addEventListener('pointerup', () => { dragging = false; });
+function moveSplit(e){
+  const r = photo.getBoundingClientRect();
+  const pct = Math.min(100, Math.max(0, ((e.clientX - r.left) / r.width) * 100));
+  photo.style.setProperty('--split', pct + '%');
+}
+
+/* 胶片条 */
+const strip = $('#strip');
+for (let i = 0; i < 6; i++){
+  const d = document.createElement('button');
+  d.className = 'shot' + (i < 3 ? ' sel' : '') + (i === 0 ? ' cur' : '');
+  d.innerHTML = `<span class="no">${i + 1}</span>` + (i < 3 ? `<span class="tick"><svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg></span>` : '');
+  strip.appendChild(d);
+}
+
+/* 导出弹窗 */
+const scrim = $('#scrim');
+$('#exportBtn').addEventListener('click', () => scrim.classList.add('show'));
+$('#dlgCancel').addEventListener('click', () => scrim.classList.remove('show'));
+scrim.addEventListener('click', e => { if (e.target === scrim) scrim.classList.remove('show'); });
+$('#dlgOk').addEventListener('click', () => scrim.classList.remove('show'));
+
+/* 标注 */
+$('#annoToggle').addEventListener('click', () => {
+  const on = $('#anno').classList.toggle('show');
+  $('#annoToggle').classList.toggle('on', on);
+});
+
+/* 初始化（支持 ?tab=2&fx=sepia,warm&fill=30&split=1 预置状态，方便评审直接看某一态） */
+const q = new URLSearchParams(location.search);
+if (q.get('fx')) state.fx = q.get('fx').split(',').filter(Boolean);
+['fill','high','shadow','temp','tint'].forEach(k => { if (q.get(k)) state.sliders[k] = +q.get(k); });
+pushHistory('原图');
+syncSliders();
+renderFx();
+render();
+if (q.get('tab')){
+  const b = document.querySelector(`#tabs button[data-tab="${q.get('tab')}"]`);
+  if (b) b.click();
+}
+if (q.get('split')) setSplit(true);
+</script>
+</body>
+</html>

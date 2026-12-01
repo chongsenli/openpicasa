@@ -500,6 +500,10 @@ pub struct OpenPicasaApp {
     /// 存在的唯一理由是：查看器只能靠双击进入，而自动化截图无法点击，
     /// 于是「查看器的界面还原」就永远没有基线。这是**只读的调试入口**，不影响正常使用。
     open_initial: Option<usize>,
+    /// 启动后自动进编辑台的第 N 张（`OPENPICASA_EDIT_INDEX`）。
+    /// 与 `open_initial` 同一个理由：编辑台只能点进去，自动化截图点不到。
+    /// 只读调试入口：不写库、不碰原文件。
+    edit_initial: Option<usize>,
     /// 上一帧结束时焦点是否停在**文本输入框**（`M5-SF-01` / `AC-KB-FOCUS`）。
     ///
     /// 不能只看本帧的 `focused()`：egui 在读输入的 `begin_pass` 里就把 Esc
@@ -681,6 +685,9 @@ impl OpenPicasaApp {
             last_autosave: 0.0,
             capture: crate::capture::Capture::from_env(),
             open_initial: std::env::var("OPENPICASA_OPEN_INDEX")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok()),
+            edit_initial: std::env::var("OPENPICASA_EDIT_INDEX")
                 .ok()
                 .and_then(|s| s.parse::<usize>().ok()),
             input_focus_prev: false,
@@ -4271,11 +4278,35 @@ impl OpenPicasaApp {
     /// M6 P1 S9–S12：编辑台覆盖层。优先于查看器与图库。
     fn draw_editor(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
+        let Some(photo_id) = self.editor.as_ref().map(|e| e.photo_id) else {
+            return;
+        };
+        // 胶片条：当前选择里的前 20 张（当前照片不在选择里就排在最前）。
+        // 缩略图只在缓存里顺手取（`peek`），**不**在这里发解码任务——编辑台的
+        // 主线程只该干一件事：把画面画出来。
+        let mut ids: Vec<i64> = self
+            .lib
+            .photos
+            .iter()
+            .filter(|p| self.lib.selection.contains(&p.id))
+            .take(20)
+            .map(|p| p.id)
+            .collect();
+        if !ids.contains(&photo_id) {
+            ids.insert(0, photo_id);
+        }
+        let film: Vec<crate::editor::FilmPhoto> = ids
+            .iter()
+            .map(|id| crate::editor::FilmPhoto {
+                tex: self.cache.peek(*id).map(|(t, _)| t),
+                current: *id == photo_id,
+                selected: *id != photo_id && self.lib.selection.contains(id),
+            })
+            .collect();
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
-        let batch_count = self.lib.selection.len().max(1);
-        let out = crate::editor::show(ui, ed, &theme, batch_count);
+        let out = crate::editor::show(ui, ed, &theme, &film);
 
         // 另存副本：全尺寸重放指令后写到**用户刚选的路径**，原文件与照片目录都不写
         //（`21` §P1 保存口径 / R-1「照片目录零写入」）。
@@ -4288,7 +4319,11 @@ impl OpenPicasaApp {
                         None
                     } else {
                         let px = (ed.src.width().min(ed.src.height()) as f32 * 0.045).max(14.0);
-                        Some(crate::editor::rasterize_text(ui.ctx(), &params.watermark, px))
+                        Some(crate::editor::rasterize_text(
+                            ui.ctx(),
+                            &params.watermark,
+                            px,
+                        ))
                     };
                     (ed.src.clone(), ed.stack.ops().to_vec(), wm)
                 }
@@ -6540,6 +6575,19 @@ impl eframe::App for OpenPicasaApp {
             let index = index.min(self.lib.photos.len() - 1);
             self.open_viewer(index);
             self.open_initial = None;
+        }
+        // 同一个时机进编辑台（先立查看器，编辑台从查看器取当前照片）。
+        if let Some(index) = self.edit_initial
+            && self.frames > 45
+            && !self.lib.photos.is_empty()
+            && self.editor.is_none()
+        {
+            let index = index.min(self.lib.photos.len() - 1);
+            if self.viewer.is_none() {
+                self.open_viewer(index);
+            }
+            self.open_editor();
+            self.edit_initial = None;
         }
 
         if self.editor.is_some() {

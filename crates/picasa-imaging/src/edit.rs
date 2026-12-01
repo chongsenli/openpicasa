@@ -164,6 +164,25 @@ impl EditStack {
         self.ops.len() - 1
     }
 
+    /// 某类操作在栈里的位置（同 [`Self::same_kind`] 的判定；旋转不看方向）。
+    ///
+    /// 编辑台的「特效瓦片」用它回显「已应用」并做再次点击撤销。
+    pub fn index_of_kind(&self, op: &EditOp) -> Option<usize> {
+        self.ops.iter().position(|x| Self::same_kind(x, op))
+    }
+
+    /// 摘掉栈里第 `i` 条指令（编辑台「已应用」芯片的 ×）。
+    ///
+    /// 与 `undo` 不同：撤销的指令进 redo 分支、只能从栈尾走；这里是精准删除
+    /// 中间某一条，删掉的指令**不进 redo**（用户意图是「不要这一条」，
+    /// 而不是「回到它之前」）。
+    pub fn remove_at(&mut self, i: usize) -> Option<EditOp> {
+        if i >= self.ops.len() {
+            return None;
+        }
+        self.redo.clear();
+        Some(self.ops.remove(i))
+    }
     pub fn reset(&mut self) {
         self.ops.clear();
         self.redo.clear();
@@ -392,8 +411,9 @@ fn tint(img: &RgbaImage, hue: f32, amount: f32) -> RgbaImage {
     let amount = amount.clamp(0.0, 1.0);
     let (tr, tg, tb) = hue_rgb(hue);
     map_rgb(img, move |r, g, b| {
-        let y = luma(&Rgba([r, g, b, 255]));
-        // 用亮度调制色相，保留明暗层次。
+        let y = luma(&Rgba([r, g, b, 255])) / 255.0;
+        // 用亮度调制色相，保留明暗层次。色相分量同样先归一化：`tr` 是 0..255，
+        // 与 0..255 的亮度直接相乘会整通道钳到 255，中灰图会变成纯色块。
         let k = amount * 0.55;
         (
             clamp_u8(r as f32 * (1.0 - k) + tr as f32 * y * k * 1.4),
@@ -584,7 +604,7 @@ fn gradient_tint(img: &RgbaImage, hue: f32, amount: f32) -> RgbaImage {
     out.as_mut().par_chunks_mut(4).enumerate().for_each(|(i, px)| {
         let y = (i as u32 / w) as f32 / h as f32;
         let k = amount * y * 0.7;
-        let y_l = luma(&Rgba([px[0], px[1], px[2], 255]));
+        let y_l = luma(&Rgba([px[0], px[1], px[2], 255])) / 255.0;
         px[0] = clamp_u8(px[0] as f32 * (1.0 - k) + tr as f32 * y_l * k);
         px[1] = clamp_u8(px[1] as f32 * (1.0 - k) + tg as f32 * y_l * k);
         px[2] = clamp_u8(px[2] as f32 * (1.0 - k) + tb as f32 * y_l * k);
@@ -769,6 +789,24 @@ mod tests {
         let a = apply(&img, &EditOp::Grain(0.6));
         let b = apply(&img, &EditOp::Grain(0.6));
         assert_eq!(a.as_raw(), b.as_raw(), "同图同参数必须逐像素一致");
+    }
+
+    #[test]
+    fn tint_keeps_mid_gray_mid_tone() {
+        // 回归：色相通道曾与 0..255 的亮度直接相乘，中灰图会被钳成纯色块。
+        let img = flat(128, 128, 128);
+        let out = apply(&img, &EditOp::Tint { hue: 0.5, amount: 0.55 });
+        let p = out.get_pixel(1, 1);
+        assert!(p[0] < 230 && p[1] < 230 && p[2] < 230, "着色把中灰推成纯色：{p:?}");
+        assert!(p[0] > 90, "着色后不该压黑：{p:?}");
+    }
+
+    #[test]
+    fn gradient_tint_keeps_bottom_row_in_range() {
+        let img = flat(128, 128, 128);
+        let out = apply(&img, &EditOp::GradientTint { hue: 3.2, amount: 0.55 });
+        let bottom = out.get_pixel(1, 2);
+        assert!(bottom.0.iter().take(3).all(|c| *c < 240), "渐变着色把底行推成纯色：{bottom:?}");
     }
 
     #[test]

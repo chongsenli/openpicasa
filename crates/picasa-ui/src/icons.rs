@@ -175,7 +175,17 @@ pub fn icon_box(rect: Rect) -> Rect {
 }
 
 pub fn draw(painter: &Painter, icon: Icon, rect: Rect, color: Color32, stroke: f32) {
-    let paths = paths(icon);
+    draw_paths(painter, paths(icon), rect, color, stroke);
+}
+
+/// 按给定的归一化折线绘制（编辑台自己的图标集也走这里，保证笔触一致）。
+pub fn draw_paths(
+    painter: &Painter,
+    paths: &[crate::icons_lucide::SubPath],
+    rect: Rect,
+    color: Color32,
+    stroke: f32,
+) {
     let box_rect = icon_box(rect);
     let side = box_rect.width();
     let map =

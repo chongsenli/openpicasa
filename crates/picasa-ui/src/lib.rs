@@ -25,6 +25,7 @@ pub mod capture;
 pub mod copy_text;
 pub mod diagnostics;
 pub mod editor;
+pub mod editor_icons;
 pub mod grid;
 pub mod icons;
 pub mod icons_lucide;
@@ -297,7 +298,11 @@ mod tests {
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
 
         let cleared = sink.truncate().unwrap();
-        assert_eq!(cleared, "旧日志一行\n".len() as u64, "返回值应为清掉的字节数");
+        assert_eq!(
+            cleared,
+            "旧日志一行\n".len() as u64,
+            "返回值应为清掉的字节数"
+        );
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
 
         // 清空后继续写：内容必须紧贴文件开头，不能有空洞。
