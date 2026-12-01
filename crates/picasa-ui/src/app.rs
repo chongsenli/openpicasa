@@ -196,6 +196,25 @@ fn album_id_by_name(ids: &[(String, i64)], name: &str) -> Option<i64> {
     ids.iter().find(|(n, _)| n == name).map(|(_, id)| *id)
 }
 
+/// M6.1：同一个目录换「索引 / 直接读文件」方式前等待用户确认的请求。
+///
+/// 两种模式对同一个目录是**互斥**的：索引模式在 `photos` 里有一份记录（缩略图、
+/// 离线 EXIF、标记归属都挂在上面），直读模式只走文件系统。切换必须先把旧数据
+/// 清掉，否则同一批照片会从两条路同时出现（网格重复、计数翻倍、树里两份）。
+/// 这一步删数据不可撤销，所以先问一次，确认后才动目录树。
+#[derive(Clone)]
+struct SwitchImport {
+    dir: PathBuf,
+    /// 规范化后的路径（settings 键与日志都用它）。
+    wanted: String,
+    /// 目标模式：true = 直接读文件；false = 先索引。
+    to_direct: bool,
+    /// 该根的 `roots.id`（直读侧也登记了根行，两种模式都有这一行）。
+    root_id: i64,
+    /// 旧模式下的照片数，只用于文案。
+    photos: i64,
+}
+
 pub struct OpenPicasaApp {
     lib: Library,
     /// 应用容器的路径（诊断/自检用；也保证「谁能写哪儿」在 UI 层只有这一份引用）
@@ -468,6 +487,8 @@ pub struct OpenPicasaApp {
     import_ctx_frame: u64,
     /// IDX-21 ⑤：等待确认移除的导入来源（确认框走 IDX-11 同一套文案口径）。
     confirm_import_source: Option<i64>,
+    /// M6.1：同一个目录换导入方式（索引 ⇄ 直接读文件）前等用户确认。
+    switch_import: Option<SwitchImport>,
     sidebar_groups_dirty: bool,
     /// 缩略图失败项数量（角标 + 菜单文案）。
     ///
@@ -619,6 +640,7 @@ impl OpenPicasaApp {
             import_ctx: None,
             import_ctx_frame: 0,
             confirm_import_source: None,
+            switch_import: None,
             tags_collapsed: false,
             albums_collapsed: false,
             folder_ctx: None,
@@ -5794,6 +5816,10 @@ impl OpenPicasaApp {
             self.draw_import_source_confirm(&ctx, source_id);
         }
 
+        if self.switch_import.is_some() {
+            self.draw_switch_import_confirm(&ctx);
+        }
+
         let _ = theme;
     }
 
@@ -6364,6 +6390,183 @@ impl OpenPicasaApp {
         None
     }
 
+    /// 导入时是否需要先问「换导入方式」：同一个目录已经以**另一种**模式导入。
+    ///
+    /// 单独抽成纯函数是为了给「该弹框 / 不该弹框」留回归（弹框条件写错时，
+    /// 用户会看到两种模式同时生效：网格重复、计数翻倍）。
+    fn import_mode_conflict(already_direct: bool, want_direct: bool) -> bool {
+        already_direct != want_direct
+    }
+
+    /// M6.1：同一个目录换导入方式前的确认框。
+    ///
+    /// 文案必须先说清**代价**（旧索引会被删、原图不动、标记会按身份挂回），
+    /// 默认焦点落在「取消」上；确认后左栏目录树立刻按新模式重画。
+    fn draw_switch_import_confirm(&mut self, ctx: &egui::Context) {
+        let Some(req) = self.switch_import.clone() else {
+            return;
+        };
+        let name = req
+            .dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| req.wanted.clone());
+        let mut go = false;
+        let mut cancel = false;
+        let title = if req.to_direct {
+            "切换为直接读取？"
+        } else {
+            "切换为先索引？"
+        };
+        egui::Window::new(title)
+            .id(egui::Id::unique("switch-import-confirm"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                let (head, body, danger) = if req.to_direct {
+                    (
+                        format!("「{name}」已用「先索引」方式导入 · {} 张", req.photos),
+                        "切换为「直接读文件」需要先删除这份索引：照片记录、缩略图、离线 EXIF 会被删除；收藏 / 标签 / 说明 / 相册会保留，以后重新索引时按身份自动挂回。磁盘上的原图一张不动。确认后左栏目录树会立刻改成「文件」标记。",
+                        true,
+                    )
+                } else {
+                    (
+                        format!("「{name}」现在用「直接读文件」方式导入 · {} 张（不建索引）", req.photos),
+                        "切换为「先索引」会先清掉这个目录的直读标记，然后立即建立索引；建好后搜索、离线 EXIF、标记与相册才可用。磁盘上的原图同样不动。",
+                        false,
+                    )
+                };
+                ui.label(
+                    RichText::new(head)
+                        .size(13.0)
+                        .color(self.theme.text_primary),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(req.wanted.clone())
+                        .size(10.5)
+                        .color(self.theme.text_secondary),
+                );
+                ui.add_space(6.0);
+                ui.label(RichText::new(body).size(11.5).color(if danger {
+                    self.theme.text_primary
+                } else {
+                    self.theme.text_secondary
+                }));
+                ui.add_space(10.0);
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    cancel = true;
+                }
+                ui.horizontal(|ui| {
+                    let cancel_btn = ui.button("取消");
+                    cancel_btn.request_focus();
+                    if cancel_btn.clicked() {
+                        cancel = true;
+                    }
+                    let (label, fill) = if req.to_direct {
+                        ("删除索引并改为直接读取", Some(self.theme.danger))
+                    } else {
+                        ("清除直读并开始索引", Some(self.theme.selected))
+                    };
+                    let text = RichText::new(label).size(12.0);
+                    let text = if fill.is_some() {
+                        text.color(Color32::WHITE)
+                    } else {
+                        text
+                    };
+                    let btn = match fill {
+                        Some(fill) => egui::Button::new(text).fill(fill),
+                        None => egui::Button::new(text),
+                    };
+                    if ui.add(btn).clicked() {
+                        go = true;
+                    }
+                });
+            });
+        if cancel {
+            self.switch_import = None;
+            self.lib.toast = Some(("保持原来的导入方式".into(), 2.5));
+            return;
+        }
+        if go {
+            self.switch_import = None;
+            self.apply_switch_import(req);
+        }
+    }
+
+    /// 确认之后真正换模式：先清掉旧模式的数据，再按新方式登记并刷新目录树。
+    ///
+    /// 「索引 → 直读」用**同步**的 `purge_index_for_root`：它要删的照片、缩略图、
+    /// 标记快照都只在这一个根下（实机 135 张），同步几毫秒就完；换成后台任务反而
+    /// 要和紧接着的 `add_root` 抢 `roots` 行（后台删根会把刚插的行一起删掉）。
+    fn apply_switch_import(&mut self, req: SwitchImport) {
+        let dir = req.dir.clone();
+        if req.to_direct {
+            let purged = self
+                .lib
+                .db()
+                .ok()
+                .map(|db| db.purge_index_for_root(req.root_id));
+            match purged {
+                Some(Ok((photos, thumbs))) => tracing::info!(
+                    root = %req.wanted,
+                    photos,
+                    thumbs,
+                    "切换到直读：旧索引已删除"
+                ),
+                Some(Err(e)) => {
+                    tracing::warn!(error = %e, root = %req.wanted, "删除旧索引失败，保持原状");
+                    self.lib.toast = Some((format!("删除旧索引失败：{e}"), 5.0));
+                    return;
+                }
+                None => {
+                    self.lib.toast = Some(("数据库不可用，无法切换".into(), 5.0));
+                    return;
+                }
+            }
+            // 内存里那棵子树与已上传的纹理也要立刻消失，否则树里还挂着索引节点。
+            self.lib.purge_root(&dir);
+            self.cache.clear();
+            self.sidebar_groups_dirty = true;
+            self.lib.add_root(&dir);
+            self.lib.save_prefs();
+            if let Ok(db) = self.lib.db() {
+                let _ = db.set_setting_raw(&format!("m6_direct_root:{}", req.wanted), Some("1"));
+            }
+            if let Err(e) = self.lib.reload_tree() {
+                tracing::warn!(error = %e, "切换直读后刷新目录树失败");
+            }
+            self.enter_direct_for_root(&dir);
+            self.lib.toast = Some((
+                format!(
+                    "已改为直接读取：旧索引（{} 张）已删除，原图未动",
+                    req.photos
+                ),
+                5.0,
+            ));
+        } else {
+            if let Ok(db) = self.lib.db() {
+                let _ = db.set_setting_raw(&format!("m6_direct_root:{}", req.wanted), None);
+            }
+            // 先退出直读（清掉 pending / 子目录缓存并重建树），再登记根 + 建索引。
+            self.leave_direct_mode();
+            self.lib.add_root(&dir);
+            self.lib.save_prefs();
+            if let Err(e) = self.lib.reload_tree() {
+                tracing::warn!(error = %e, "切换索引后刷新目录树失败");
+            }
+            self.index.enqueue_scan(&[dir]);
+            self.sidebar_groups_dirty = true;
+            self.lib.toast = Some((
+                format!("已改为先索引：正在重新建立索引（原直读 {} 张）", req.photos),
+                5.0,
+            ));
+        }
+        self.reload_now = true;
+    }
+
     /// `add_folder_choice` 对话框确认后真正登记 root（先索引 / 直接读文件二选一）。
     fn commit_add_folder(&mut self) {
         let Some(dir) = self.add_folder_choice.take() else {
@@ -6380,24 +6583,51 @@ impl OpenPicasaApp {
             .unwrap_or_default();
         let intake = picasa_core::root_intake::classify(&wanted, &existing);
         if intake.skips_insert() {
-            // 已经关注过：不插第二行。M6：尊重本次二选一——
-            // 选「直接读文件」则把该根切成直读模式并立刻进入浏览（不扫描）；
-            // 选「先索引」才重扫一次（用户点它多半是想刷新，M5 既有语义）。
-            tracing::info!(dir = %wanted, direct, "重复添加已关注的根，复用既有行");
-            if direct {
-                if let Ok(db) = self.lib.db() {
-                    let _ = db.set_setting_raw(&format!("m6_direct_root:{wanted}"), Some("1"));
+            // 已经关注过：不插第二行。M6：尊重本次二选一。
+            //
+            // 但**换模式**不能悄悄做：索引侧有一份照片记录（缩略图 / 离线 EXIF /
+            // 标记归属都挂在上面），切成直读必须先把这份索引删掉；反过来切回索引
+            // 也要先撤掉直读标记。删数据这一步不可撤销，所以先弹确认，
+            // 用户点了按钮才动目录树（M6.1 用户要求）。
+            let already_direct = self.direct_roots().iter().any(|r| *r == wanted);
+            tracing::info!(
+                dir = %wanted,
+                direct,
+                already_direct,
+                "重复添加已关注的根，复用既有行"
+            );
+            if !Self::import_mode_conflict(already_direct, direct) {
+                // 模式没变：只是「再加一次」，按既有语义刷新 / 打开即可。
+                if direct {
+                    self.enter_direct_for_root(&dir);
+                    self.lib.toast = Some(("已在图库里，正在打开".into(), 3.0));
+                } else {
+                    self.lib.toast = Some(("这个文件夹已经在图库里，正在重新索引".into(), 3.0));
+                    self.index.enqueue_scan(&[dir]);
                 }
-                self.enter_direct_for_root(&dir);
-                self.lib.toast = Some(("已在图库里，已切换为直接读文件并打开".into(), 3.0));
-            } else {
-                // 从直读切回索引：清标记，避免下次点击又进直读。
-                if let Ok(db) = self.lib.db() {
-                    let _ = db.set_setting_raw(&format!("m6_direct_root:{wanted}"), None);
-                }
-                self.lib.toast = Some(("这个文件夹已经在图库里，正在重新索引".into(), 3.0));
-                self.index.enqueue_scan(&[dir]);
+                return;
             }
+            let (root_id, photos) = self
+                .lib
+                .db()
+                .ok()
+                .and_then(|db| {
+                    let key = picasa_core::paths::compare_key(&wanted);
+                    let root = db
+                        .roots(false)
+                        .ok()?
+                        .into_iter()
+                        .find(|r| picasa_core::paths::compare_key(&r.path) == key)?;
+                    Some((root.id, db.photo_count_for_root(root.id).unwrap_or(0)))
+                })
+                .unwrap_or((-1, 0));
+            self.switch_import = Some(SwitchImport {
+                dir,
+                wanted,
+                to_direct: direct,
+                root_id,
+                photos,
+            });
             return;
         }
         self.lib.add_root(&dir);
@@ -6552,6 +6782,7 @@ impl eframe::App for OpenPicasaApp {
         // M6.1：任何「离开直读」的路径（索引文件夹 / 顶栏换视图 / 面包屑…）
         // 都在这里兜底清状态；`set_view` 一清 `direct_root` 这笔账就成立。
         self.leave_direct_mode();
+
         // M3：监视器同步（幂等，只在根集合真的变了时才装/卸）
         if self.frames.is_multiple_of(120) {
             self.sync_watchers();
@@ -7122,6 +7353,29 @@ mod m4_tests {
         assert!(!new_item_name_valid("   "));
         assert!(new_item_name_valid("  旅行  "));
         assert!(new_item_name_valid("A"));
+    }
+
+    /// M6.1：同一个目录已经以另一种方式导入时必须先问——悄悄切换会让两种模式
+    /// 同时生效（索引 40 张 + 直读 40 张，网格重复、树里两份）。
+    #[test]
+    fn import_mode_conflict_only_when_the_other_mode_is_in_use() {
+        use super::OpenPicasaApp;
+        assert!(
+            OpenPicasaApp::import_mode_conflict(true, false),
+            "已直读、这次要索引 → 要问"
+        );
+        assert!(
+            OpenPicasaApp::import_mode_conflict(false, true),
+            "已索引、这次要直读 → 要问"
+        );
+        assert!(
+            !OpenPicasaApp::import_mode_conflict(true, true),
+            "模式没变，只是再打开一次 → 不问"
+        );
+        assert!(
+            !OpenPicasaApp::import_mode_conflict(false, false),
+            "模式没变，只是重新索引 → 不问"
+        );
     }
 
     /// M4.2 `M42-UI-05` TC-M42-B-05-02：按相册名反查 id，找不到返回 None。
