@@ -98,6 +98,7 @@ impl FolderNode {
             has_children: !self.children.is_empty(),
             collapsed: self.collapsed,
             depth: self.depth,
+            direct: false,
         });
         if !self.collapsed {
             for c in &self.children {
@@ -117,6 +118,13 @@ pub struct FolderRowView {
     pub has_children: bool,
     pub collapsed: bool,
     pub depth: usize,
+    /// M6：这一行是不是「直接读文件」的 FS 行（读磁盘目录，不在索引里）。
+    ///
+    /// 直读根本身也在 `roots` 表里，所以它先是 DB 行；展开后由 UI 把 FS 子目录
+    /// 插进同一棵树（见 `sidebar::merge_direct_tree`）。`direct = true` 的行：
+    /// 点行名 = 进入该目录浏览（后台扫描），点箭头 = 列/收起 FS 子目录，
+    /// **不**走 DB 的展开状态与 `folder_id`。
+    pub direct: bool,
 }
 
 /// 库会话。
@@ -913,13 +921,17 @@ impl Library {
         // M6 P0：点「所有照片 / 最近更改 / 任一文件夹」都表示离开直读模式，
         // 回到索引图库。`OpenFolder` 分支会先清 direct_root 再 set_view，这里
         // 是另一条入口（顶栏/其它 action 直接调 set_view）的兜底。
-        if self.direct_root.is_some() {
+        let left_direct = self.direct_root.is_some();
+        if left_direct {
             self.direct_root = None;
             // 退出直读：丢掉 FS 子目录树，交给 flush_reload 从 DB 重建。
             self.local_visible_folders.clear();
             self.tree_dirty = true;
         }
-        if self.view == view && !reset_all {
+        // 刚离开直读时**不能**走「视图没变就直接返回」：照片区里还是直读扫出来的
+        // 那一张张 FS 照片，`direct_root` 却已经清空，栅格会停在别人的目录上
+        //（`reload_photos` 不会再被调一次）。必须走到下面重新查库。
+        if self.view == view && !reset_all && !left_direct {
             return Ok(());
         }
         if self.view != view {
@@ -1880,7 +1892,23 @@ impl Library {
     // ------------------------------------------------------------- 状态栏文案
 
     /// 左侧：当前视图名 + 张数（U-34 待核对排布）。
+    /// 直读根的目录名（标题/面包屑用）。标题必须跟着照片区走：
+    /// 直读时 `view` 还停在上一个索引视图上，照抄 `view_title` 会出现
+    /// 「标题写着梵高、网格里是 Downloads 的照片」。
+    fn direct_title(&self) -> Option<String> {
+        let root = self.direct_root.as_deref()?;
+        let name = std::path::Path::new(root)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| root.to_string());
+        Some(name)
+    }
+
     pub fn view_title(&self) -> String {
+        if let Some(name) = self.direct_title() {
+            return name;
+        }
         // 标题按「范围由窄到宽」自报家门：一次性范围（IDX-19）> 标签（IDX-22）
         // > 星标 > 视图名。窄的范围才是用户最近一次动作的依据；把宽的名字写在
         // 顶上会让用户以为筛选没生效（U-34 / IDX-22 ⑤）。
@@ -1919,6 +1947,11 @@ impl Library {
     /// 纯树遍历命名逻辑，不查库、不加数据层能力。
     pub fn view_breadcrumb(&self) -> Vec<(String, Option<i64>)> {
         let root_crumb = ("图库".to_string(), None);
+        // 直读：面包屑只有「图库 / 目录名」——磁盘目录没有 DB 祖先链，
+        // 也不该跟上一个索引视图的路径混在一起。
+        if let Some(name) = self.direct_title() {
+            return vec![root_crumb, (name, None)];
+        }
         let View::Folder(id) = self.view else {
             return vec![root_crumb];
         };

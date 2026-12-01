@@ -4013,12 +4013,18 @@ impl OpenPicasaApp {
                 // 否则回到索引路径的文件夹视图。
                 let direct = self.find_direct_root_for(&path);
                 if let Some(root) = direct {
-                    if let Err(e) = self.lib.enter_direct_root(std::path::Path::new(&root)) {
-                        tracing::warn!(error = %e, "进入直接读文件模式失败");
-                    }
+                    // 走完整入口：设 `direct_root` + 后台列目录 + 流式出图。
+                    // 只调 `lib.enter_direct_root` 会留下上一批照片（网格停在
+                    // 别的目录上），这正是「再点读文件的就没法显示图片」的一半。
+                    self.enter_direct_for_root(std::path::Path::new(&root));
                     self.lib.toast = Some(("这个文件夹直接读文件，不走索引".into(), 2.5));
-                } else if let Err(e) = self.lib.set_view(View::Folder(id)) {
-                    tracing::warn!(error = %e, "切换视图失败");
+                } else {
+                    if let Err(e) = self.lib.set_view(View::Folder(id)) {
+                        tracing::warn!(error = %e, "切换视图失败");
+                    }
+                    // 这条入口同样会离开直读（`set_view` 清 `direct_root`），
+                    // 直读侧状态必须一起清，否则再进同一个文件夹会被护栏跳过。
+                    self.leave_direct_mode();
                 }
                 self.sidebar_groups_dirty = true;
                 self.restore_scroll = Some(0.0);
@@ -4029,19 +4035,7 @@ impl OpenPicasaApp {
                     tracing::warn!(error = %e, "切换视图失败");
                 }
                 // M6：换到索引视图 = 离开直读，丢掉直读树（重新导入时会重建）。
-                if self.lib.direct_root_path().is_none() {
-                    let was_direct = self.direct_tree.is_some();
-                    self.direct_tree = None;
-                    self.direct_children_rx = None;
-                    self.direct_loaded_root = None;
-                    // **必须立刻重建 DB 树**：`set_view` 清直读时把 FS 行清空了并置了
-                    // `tree_dirty`，但 `flush_reload` 只认 `reload_dirty`，
-                    // 不主动重建的话左栏「文件夹」组会整个空掉（用户实机：
-                    // 点「回到图库」→ 刚才打开的文件夹消失了）。
-                    if was_direct && let Err(e) = self.lib.reload_tree() {
-                        tracing::warn!(error = %e, "退出直读后重建目录树失败");
-                    }
-                }
+                self.leave_direct_mode();
                 // IDX-22 P1：「本视图 N」跟着范围走，换视图必须重算。
                 self.sidebar_groups_dirty = true;
                 self.restore_scroll = Some(0.0);
@@ -6188,6 +6182,45 @@ impl OpenPicasaApp {
             .ok();
     }
 
+    /// 离开直读模式时清掉 App 侧的直读状态。
+    ///
+    /// `Library::set_view` 只清库侧（`direct_root` + 摊平行 + `tree_dirty`），
+    /// App 侧还有 FS 树 / 已扫根 / 待扫根三份状态。留着它们有两个后果：
+    ///
+    /// 1. 再点同一个直读文件夹时被 [`direct_scan_needed`] 当成「已扫过」跳过，
+    ///    照片区不换、`direct_root` 也没被设回去——用户实机反馈的
+    ///    「再点读文件的就没法显示图片了」；
+    /// 2. 左栏还拿着一张已经不成立的 FS 树去画，DB 摊平行又已被清空
+    ///    （「左侧树的文件夹也消失了」）。
+    ///
+    /// 返回是否真的清过。
+    fn leave_direct_mode(&mut self) -> bool {
+        if self.lib.direct_root_path().is_some() {
+            return false;
+        }
+        let had = self.direct_tree.is_some()
+            || self.direct_loaded_root.is_some()
+            || self.direct_pending_root.is_some();
+        if !had {
+            return false;
+        }
+        tracing::debug!("离开直读模式：清理 FS 树与扫描状态");
+        self.direct_tree = None;
+        self.direct_children_rx = None;
+        self.direct_loaded_root = None;
+        self.direct_pending_root = None;
+        if let Some(cancel) = self.direct_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.sidebar_groups_dirty = true;
+        // 库侧摊平行已被 `set_view` 清空，必须立刻重建：`flush_reload` 只认
+        // `reload_dirty`，不主动重建的话左栏「文件夹」组会整个空掉。
+        if let Err(e) = self.lib.reload_tree() {
+            tracing::warn!(error = %e, "退出直读后重建目录树失败");
+        }
+        true
+    }
+
     fn enter_direct_for_root(&mut self, root: &std::path::Path) {
         let canonical = picasa_core::paths::canonical_string(root);
         // **幂等护栏**：已经在看这个目录（且已有照片）时不再重扫。
@@ -6195,11 +6228,19 @@ impl OpenPicasaApp {
         // 没有它就会死循环：扫描完成 → 树重建 → egui 把上一次点击消费到
         // 新行上（id 漂移）→ 又触发 DirectOpen → 再扫……实机表现为「同一目录
         // 每 200ms 重扫一次、照片区反复清空、索引进度框一直冒」。
-        if !direct_scan_needed(
-            self.direct_loaded_root.as_deref(),
-            self.direct_pending_root.as_deref(),
-            &canonical,
-        ) {
+        //
+        // M6.1：护栏还要看「库侧是否真的还在这个直读根」。用户点索引文件夹
+        // （`set_view` 清 `direct_root`）之后再点同一个直读文件夹时，
+        // `direct_loaded_root` 还停在旧值——只看它就会跳过进入 + 重扫，
+        // 结果照片区留着索引照片、`direct_root` 为空，左栏也就没行可高亮
+        //（用户实机：「再点读文件的就没法显示图片了，左侧树的文件夹也消失了」）。
+        if self.lib.direct_root_matches(&canonical)
+            && !direct_scan_needed(
+                self.direct_loaded_root.as_deref(),
+                self.direct_pending_root.as_deref(),
+                &canonical,
+            )
+        {
             // 只把树里这个节点标成"当前"，不发新扫描。
             tracing::debug!(root = %canonical, "直读根未变，跳过重复扫描");
             return;
@@ -6462,13 +6503,19 @@ impl eframe::App for OpenPicasaApp {
         // 配套）。AppKit 每次窗口布局都会重置按钮位置，所以**每帧**都要调；
         // 其他平台此调用是空操作。
         // 双行顶栏：红绿灯与面包屑同在上行（§7 像素校准）。
-        frame.set_traffic_lights_position(
-            &ctx,
-            egui::Rangef::new(0.0, Metrics::topbar_title_h(self.theme.dark)),
-            14.0,
-        );
+        // 编辑台顶栏是一整行 52（没有「标题带 + 工具栏」两行），红绿灯要跟着
+        // 压到这一行的垂直中线，否则会比返回按钮高出 8 px。
+        let title_band = if self.editor.is_some() {
+            crate::editor::TOPBAR_H
+        } else {
+            Metrics::topbar_title_h(self.theme.dark)
+        };
+        frame.set_traffic_lights_position(&ctx, egui::Rangef::new(0.0, title_band), 14.0);
 
         self.pump_events(&ctx);
+        // M6.1：任何「离开直读」的路径（索引文件夹 / 顶栏换视图 / 面包屑…）
+        // 都在这里兜底清状态；`set_view` 一清 `direct_root` 这笔账就成立。
+        self.leave_direct_mode();
         // M3：监视器同步（幂等，只在根集合真的变了时才装/卸）
         if self.frames.is_multiple_of(120) {
             self.sync_watchers();

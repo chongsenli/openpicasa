@@ -263,16 +263,13 @@ pub fn show(
             // M5-IA-01 / M5-SB-01：固定顺序
             //   图库 → 标签 → 相册 → 文件夹 → 导入的索引（仅有来源时，紧挨文件夹后）→ 托盘
             // 托盘已先占底部；「设置」组及其「索引管理」子项**整组不存在**（不是隐藏）。
-            // M6：直读模式下「时间 / 标签 / 相册」三组**整组不画**。
+            // M6.1：分组**不随直读模式变化**。
             //
-            // 它们的数字全来自索引库（`timeline_years` / 标签计数 / 相册成员），
-            // 而直读的照片根本没进索引 —— 画出来就是「写着 N 张、点进去一张没有」
-            // 的谎话（用户实机反馈的原话）。
-            let direct_mode = ctx.direct_tree.is_some();
+            // 早先进入直读就把「时间 / 标签 / 相册」三组和「导入的索引」整组藏掉，
+            // 于是用户点一个「不走索引」的文件夹，左栏就换了一套结构（用户实机：
+            // 「左侧的文件树变了」）。现在直读根与索引根挂在**同一棵树**上
+            //（见 `merge_direct_tree`），分组与其它根都不再消失。
             for group in SIDEBAR_GROUPS {
-                if direct_mode && matches!(group, "时间" | "标签" | "相册") {
-                    continue;
-                }
                 if group != SIDEBAR_GROUPS[0] {
                     // 原型：上一个组最后一行底 = 下一个组头行框顶；组头自身高 27.2，
                     // 组与组之间的可见空隙是 35.2 − 27.2 = 8。
@@ -313,13 +310,7 @@ pub fn show(
                     "文件夹" => {
                         section_title(ui, ctx.theme, "文件夹", ctx.folders_collapsed, &mut actions);
                         if !ctx.folders_collapsed {
-                            // M6 直读：用文件系统树（箭头展开 / 行名进入）；
-                            // 索引路径仍是原来的 DB 文件夹树。
-                            if let Some(tree) = ctx.direct_tree {
-                                direct_tree_ui(ui, tree, ctx, &mut actions);
-                            } else {
-                                folder_tree(ui, lib, &*ctx, &mut actions);
-                            }
+                            folder_tree(ui, lib, &*ctx, &mut actions);
                         }
                     }
                     _ => {}
@@ -327,8 +318,8 @@ pub fn show(
             }
 
             // ---- IDX-21 / M5-IA-01：导入的索引（仅当有来源时，紧挨「文件夹」之后）----
-            // M6：直读模式下整组不画——它是索引库的导入来源列表，与直读无关。
-            if !ctx.import_groups.is_empty() && !direct_mode {
+            // M6.1：直读模式下也照画（与「文件夹」是两条独立入口，互不遮挡）。
+            if !ctx.import_groups.is_empty() {
                 ui.add_space(8.0);
                 section_title(
                     ui,
@@ -988,8 +979,10 @@ fn draw_source_tag(
     active: bool,
     theme: &Theme,
 ) {
+    // 右沿统一停在 `right - 12`：根级行右侧是一串「计数 / 徽标 / 状态点」，
+    // 三者共用 `right - 6` 那点空间会叠成一团（直读行的「文件」徽标把计数压成乱码）。
     let tag_rect = Rect::from_center_size(
-        pos2(row_rect.right() - 14.0 - SOURCE_TAG_W / 2.0 + 8.0, row_rect.center().y),
+        pos2(row_rect.right() - 12.0 - SOURCE_TAG_W / 2.0, row_rect.center().y),
         vec2(SOURCE_TAG_W, 15.0),
     );
     // 底色：浅灰（选中白底上仍可见）；字色：中灰，两态都不依赖背景明暗。
@@ -1025,139 +1018,16 @@ fn draw_source_tag(
 /// - 行名点击 → `DirectOpen(path)`：把照片区切到该目录。
 /// - 展开箭头点击 → `DirectExpand(path)`：App 在后台列子目录后填节点（不改照片区）。
 /// - 当前照片区所在目录高亮（`direct_current`）。
-fn direct_tree_ui(
-    ui: &mut Ui,
-    node: &picasa_core::DirectTreeNode,
-    ctx: &SidebarCtx<'_>,
-    actions: &mut Vec<SidebarAction>,
-) {
-    let t = *ctx.theme;
-    let row_h = Metrics::sidebar_row_h(t.dark);
-    let indent = 8.0 + node.depth as f32 * Metrics::SIDEBAR_INDENT;
-
-    // 当前行是否是照片区所在目录。
-    let active = ctx.direct_current == Some(node.path.as_str());
-    // 显式 id（按路径）：树重建、children 数量变化时 id 不漂移，
-    // 否则 egui 会把上一帧的点击「消费」到新行上，形成反复进入/重扫的死循环。
-    let (rect, _slot) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
-    let resp = ui.interact(
-        rect,
-        ui.scope_id().with(("direct-row", &node.path)),
-        Sense::click(),
-    );
-    let painter = ui.painter_at(rect);
-    let pill = rect.shrink2(vec2(6.0, 1.0));
-    if active {
-        painter.rect_filled(pill, t.radius_btn, t.sidebar_selected);
-    } else if resp.hovered() {
-        painter.rect_filled(pill, t.radius_btn, t.sidebar_hover);
-    }
-
-    // 本帧是否点了展开箭头（点了就不再让行名触发「进入」）。
-    let mut chev_clicked = false;
-    // 展开箭头：有子目录（或还没加载）才画。已加载但为空 = 叶子，不画。
-    let has_children = node
-        .children
-        .as_ref()
-        .map(|c| !c.is_empty())
-        .unwrap_or(true); // None = 未加载，允许点开试一次
-    if has_children {
-        let chev = Rect::from_center_size(
-            pos2(rect.left() + indent + 7.0, rect.center().y),
-            vec2(9.0, 9.0),
-        );
-        icons::draw(
-            &painter,
-            if node.expanded {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            },
-            chev,
-            t.text_secondary,
-            1.2,
-        );
-        let chev_rect = Rect::from_center_size(
-            pos2(rect.left() + indent + 7.0, rect.center().y),
-            vec2(16.0, row_h),
-        );
-        let chev_resp = ui.interact(
-            chev_rect,
-            ui.scope_id().with(("direct-chev", &node.path)),
-            Sense::click(),
-        );
-        // 箭头与整行两个热区重叠：点箭头时**只**展开，不能连带触发进入。
-        if chev_resp.clicked() {
-            actions.push(SidebarAction::DirectExpand(node.path.clone()));
-            chev_clicked = true;
-        }
-    }
-
-    // 文件夹图标（复用 DB 树的线性文件夹画法）。
-    let icon_x = rect.left() + indent + 24.0;
-    let icon_rect = Rect::from_center_size(pos2(icon_x, rect.center().y), vec2(16.0, 14.0));
-    draw_folder_icon_line(&painter, icon_rect, t.toolbar_icon);
-
-    // 名称（行名点击 = 进入该目录）。箭头热区已单独 interact，不会重叠误触。
-    // 右侧留出「文件」标签的位置，长名不会压到标签。
-    let text_x = icon_rect.right() + 7.0;
-    // 右侧要给「数量 + 标签」留位置，长名先截断。
-    let label_w = SOURCE_TAG_W + 8.0 + 46.0;
-    let text_color = if active { t.row_selected_text } else { t.text_primary };
-    let name_rect = Rect::from_min_max(
-        pos2(text_x, rect.top()),
-        pos2((rect.right() - label_w - 8.0).max(text_x + 10.0), rect.bottom()),
-    );
-    painter.with_clip_rect(name_rect).text(
-        pos2(text_x, rect.center().y),
-        Align2::LEFT_CENTER,
-        &node.name,
-        FontId::new(sidebar_row_font_size(&t), egui::FontFamily::Proportional),
-        text_color,
-    );
-    // M6：行尾依次是「图片数量」和「文件」来源标签。
-    // 数量在标签左侧，右对齐；0 张也显示（让用户知道这个子目录是空的）。
-    let count_rect = Rect::from_min_max(
-        pos2(rect.right() - 14.0 - SOURCE_TAG_W - 8.0 - 46.0, rect.top()),
-        pos2(rect.right() - 14.0 - SOURCE_TAG_W - 8.0, rect.bottom()),
-    );
-    painter.text(
-        pos2(count_rect.right(), rect.center().y + count_center_nudge(&t)),
-        Align2::RIGHT_CENTER,
-        node.photo_count.to_string(),
-        FontId::new(
-            sidebar_count_font_size(&t),
-            egui::FontFamily::Proportional,
-        ),
-        if active {
-            t.row_selected_text.gamma_multiply(0.75)
-        } else {
-            t.sidebar_section_text
-        },
-    );
-    // 直读树里的每个文件夹都是「读文件」，画统一的来源标签，
-    // 与 DB 树（读索引）一眼可分。
-    draw_source_tag(&painter, rect, t.warn, "文件", active, &t);
-    if resp.clicked() && !chev_clicked {
-        actions.push(SidebarAction::DirectOpen(node.path.clone()));
-    }
-
-    // 递归子节点：只有展开且有已加载 children 才画。
-    if node.expanded
-        && let Some(children) = &node.children
-    {
-        for child in children {
-            direct_tree_ui(ui, child, ctx, actions);
-        }
-    }
-}
-
 fn folder_tree(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut Vec<SidebarAction>) {
     // IDX-21 ⑦：本机「文件夹」组只显示 `origin = local` 的根，
     // 导入带进来的根归到「导入的索引」分组，同一棵树不会显示两次。
+    //
+    // M6.1：直读根**不再另起一棵树**。它本来就是 `roots` 表里的一行，
+    // 展开后把文件系统子目录插回这棵树的对应位置（`merge_direct_tree`），
+    // 于是一个「不走索引」的文件夹与索引文件夹长得、用得完全一样。
     let rows = &lib.local_visible_folders;
     let t = *ctx.theme;
-    if rows.is_empty() {
+    if rows.is_empty() && ctx.direct_tree.is_none() {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_space(14.0);
@@ -1179,9 +1049,12 @@ fn folder_tree(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut V
     // 只是要给「导入的索引」留出它必须占的高度。折叠掉上面三组 → 整栏都归文件夹树。
     let reserved_below = imported_reserved_below(ui.available_height(), lib, ctx, row_h);
     let budget = folder_tree_budget(ui.available_height(), reserved_below, row_h);
+    // 只有真的在直读时才拼一份合并行（DB 行本身可能上万个，能省就省）。
+    let merged = ctx.direct_tree.map(|tree| merge_direct_tree(rows, tree));
+    let visible: &[FolderRowView] = merged.as_deref().unwrap_or(rows);
     render_tree_rows(
         ui,
-        rows,
+        visible,
         active,
         &MarkSet::default(),
         ctx,
@@ -1191,6 +1064,103 @@ fn folder_tree(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut V
             max_h: budget,
         },
     );
+}
+
+/// `q` 是否就是 `p` 或 `p` 的子路径（都是规范化的绝对路径，`/` 分隔）。
+fn path_is_same_or_under(q: &str, p: &str) -> bool {
+    q == p || (q.len() > p.len() && q.starts_with(p) && q.as_bytes()[p.len()] == b'/')
+}
+
+/// 把「直接读文件」的 FS 子树并进 DB 文件夹树。
+///
+/// 入参 `rows` 是 DB 树摊平后的可见行（`lib.local_visible_folders`），
+/// `tree` 是当前直读根的文件系统树。规则：
+///
+/// 1. 在 DB 行里找**最深的**一个「树的根的同级祖先或自身」——它是锚点：
+///    - 锚点就是直读根（最常见，导入时根已写进 `roots`）→ 该行原地换成
+///      `direct = true` 的行（行名进目录、箭头展开 FS 子树），FS 子目录紧接其后，
+///      DB 里它下面的旧行全部丢掉（没索引的根本来也没有子行）。
+///    - 锚点是直读根的祖先（用户点进了子目录，例如 `…/trip/2024`）→ 锚点照画，
+///      FS 树的根作为它的子行插入。
+/// 2. DB 里「直读根之下」的行一律跳过：FS 才是这些目录的唯一真相，
+///    否则同一目录会出现两次（索引残留 + 磁盘实际）。
+/// 3. 一个 DB 行都匹配不上（直读根的父目录不在关注范围内）→ FS 树画在最前，
+///    再接 DB 行。
+///
+/// 深度按锚点偏移，所以嵌套在任意层级的直读根都能对齐树线。
+fn merge_direct_tree(
+    rows: &[FolderRowView],
+    tree: &picasa_core::DirectTreeNode,
+) -> Vec<FolderRowView> {
+    let anchor = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| path_is_same_or_under(&tree.path, &r.path))
+        .map(|(i, _)| i)
+        .next_back();
+    let mut out: Vec<FolderRowView> = Vec::with_capacity(rows.len() + 8);
+    let Some(idx) = anchor else {
+        push_direct_rows(tree, 0, &mut out);
+        out.extend_from_slice(rows);
+        return out;
+    };
+    let base = &rows[idx];
+    out.extend_from_slice(&rows[..idx]);
+    if base.path == tree.path {
+        let mut root = base.clone();
+        root.direct = true;
+        root.count = tree.photo_count;
+        root.has_children = direct_has_children(tree);
+        root.collapsed = !tree.expanded;
+        out.push(root);
+        if tree.expanded && let Some(children) = &tree.children {
+            for child in children {
+                push_direct_rows(child, base.depth + 1, &mut out);
+            }
+        }
+    } else {
+        // 锚点是直读根的**祖先**（直读根在 DB 里还没有对应行）：锚点行照画，
+        // 直读根自己作为一行接在锚点下一级，再摊它的孩子。
+        out.push(base.clone());
+        push_direct_rows(tree, base.depth + 1, &mut out);
+    }
+    for row in &rows[idx + 1..] {
+        // 直读根之下的 DB 行让位给 FS 行；锚点自己的其它子目录照留
+        //（用户可能点进了 `…/trip/2024`，`trip` 下还有别的子目录）。
+        if path_is_same_or_under(&row.path, &tree.path) {
+            continue;
+        }
+        out.push(row.clone());
+    }
+    out
+}
+
+/// FS 节点是否还有可展开的孩子：`None` = 还没列过目录，给一次「点开试试」的机会。
+fn direct_has_children(node: &picasa_core::DirectTreeNode) -> bool {
+    node.children.as_ref().map(|c| !c.is_empty()).unwrap_or(true)
+}
+
+/// 把一个 FS 节点（展开时连同已加载的后代）摊平成树行。
+fn push_direct_rows(
+    node: &picasa_core::DirectTreeNode,
+    depth: usize,
+    out: &mut Vec<FolderRowView>,
+) {
+    out.push(FolderRowView {
+        path: node.path.clone(),
+        name: node.name.clone(),
+        folder_id: None,
+        count: node.photo_count,
+        has_children: direct_has_children(node),
+        collapsed: !node.expanded,
+        depth,
+        direct: true,
+    });
+    if node.expanded && let Some(children) = &node.children {
+        for child in children {
+            push_direct_rows(child, depth + 1, out);
+        }
+    }
 }
 
 /// 「导入的索引」分组：每个导入来源一个节点，节点下是其还原的文件夹树。
@@ -1409,7 +1379,14 @@ fn render_tree_rows(
         .show_rows(ui, row_h, total, |ui, range| {
             for i in range {
                 let Some(row) = rows.get(i) else { continue };
-                let active = active.is_some() && active == row.folder_id;
+                // 直读行（读磁盘）没有 `folder_id`，按路径与照片区当前目录比对；
+                // 索引行仍按 folder_id。两套状态不能混用：直读时 `lib.view`
+                // 可能还停在某个索引视图上，用 folder_id 会错亮一行。
+                let active = if row.direct {
+                    ctx.direct_current.is_some_and(|p| p == row.path)
+                } else {
+                    active.is_some() && active == row.folder_id
+                };
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
                 let painter = ui.painter_at(rect);
@@ -1475,7 +1452,13 @@ fn render_tree_rows(
                         Sense::click(),
                     );
                     if chev_resp.clicked() {
-                        actions.push(SidebarAction::ToggleFolder(row.path.clone()));
+                        // 直读行的子目录来自文件系统（未加载时现列），
+                        // 索引行才走 DB 的折叠状态。
+                        actions.push(if row.direct {
+                            SidebarAction::DirectExpand(row.path.clone())
+                        } else {
+                            SidebarAction::ToggleFolder(row.path.clone())
+                        });
                         continue;
                     }
                 }
@@ -1500,7 +1483,7 @@ fn render_tree_rows(
                         .direct_roots
                         .iter()
                         .any(|r| row.path == *r || row.path.starts_with(&(r.clone() + "/")));
-                if !imported && row.depth == 0 {
+                if !imported && (row.depth == 0 || row.direct) {
                     let (ico, color) = if is_direct_src {
                         (Icon::SourceDirect, t.warn)
                     } else {
@@ -1544,11 +1527,9 @@ fn render_tree_rows(
                     t.text_primary
                 };
                 // 根级行右侧留出「索引/文件」标签的位置，长名先截断不压标签。
-                let tag_slot = if !imported && row.depth == 0 {
-                    SOURCE_TAG_W + 10.0
-                } else {
-                    0.0
-                };
+                // 直读行（`row.direct`）不论深度都要标：它下面整棵子树都是读文件。
+                let tag_shown = !imported && (row.depth == 0 || row.direct);
+                let tag_slot = if tag_shown { SOURCE_TAG_W + 10.0 } else { 0.0 };
                 let name_rect = Rect::from_min_max(
                     pos2(text_x, rect.top()),
                     pos2((rect.right() - 14.0 - tag_slot).max(text_x + 10.0), rect.bottom()),
@@ -1560,7 +1541,7 @@ fn render_tree_rows(
                     FontId::new(sidebar_row_font_size(&t), egui::FontFamily::Proportional),
                     text_color,
                 );
-                if !imported && row.depth == 0 {
+                if tag_shown {
                     let (color, label) = if is_direct_src {
                         (t.warn, "文件")
                     } else {
@@ -1576,30 +1557,46 @@ fn render_tree_rows(
                 if imported && let Some(tip) = marks.tip(row) {
                     resp.clone().on_hover_text(tip);
                 }
-                // 计数右对齐、灰色；为 0 不显示
+                // 行尾从右往左依次排：徽标 → 计数 → 状态点，每一件都往左让出
+                // 上一件的宽度。计数右对齐、灰色，为 0 不显示。
                 //
-                // M2：关注文件夹多一个**状态点**（`04` §3.2 第三行）。有任务时把计数
-                // 左移 8px 给点让位——数字本身不变，仍然是「已发现」口径，
-                // 这样左栏与面板同一行数字一致。
+                // M2：关注文件夹多一个**状态点**（`04` §3.2 第三行）；数字仍是
+                // 「已发现」口径，与面板同一行一致。
                 let task = ctx.snapshot.task_by_path(&row.path);
-                let count_right = if task.is_some() {
+                let count_font = FontId::new(11.5, egui::FontFamily::Proportional);
+                let count_right = if tag_shown {
+                    rect.right() - 12.0 - SOURCE_TAG_W - 8.0
+                } else if task.is_some() {
                     rect.right() - 20.0
                 } else {
                     rect.right() - 14.0
                 };
+                let mut count_w = 0.0;
                 if row.count > 0 {
+                    let text = row.count.to_string();
+                    count_w = painter
+                        .layout_no_wrap(text.clone(), count_font.clone(), t.sidebar_section_text)
+                        .size()
+                        .x;
                     painter.text(
                         pos2(count_right, rect.center().y),
                         Align2::RIGHT_CENTER,
-                        row.count.to_string(),
-                        FontId::new(11.5, egui::FontFamily::Proportional),
+                        text,
+                        count_font,
                         t.sidebar_section_text,
                     );
                 }
                 if let Some(task) = task {
+                    // 有徽标时计数在徽标左边，状态点再往左；没徽标时沿用
+                    // 「点贴右、计数左移 10px」的老位置。
+                    let dot_x = if tag_shown {
+                        count_right - count_w - if count_w > 0.0 { 8.0 } else { 0.0 }
+                    } else {
+                        rect.right() - 10.0
+                    };
                     index_progress::draw_state_dot(
                         &painter,
-                        pos2(rect.right() - 10.0, rect.center().y),
+                        pos2(dot_x, rect.center().y),
                         task.state,
                         &t,
                     );
@@ -1618,9 +1615,16 @@ fn render_tree_rows(
                 // 用 0 占位：`is_fs_dir_id(0)` 为 false，App 会走
                 // `find_direct_root_for(path)` 判定它是不是直读根。
                 if resp.clicked() {
-                    actions.push(SidebarAction::OpenFolder {
-                        path: row.path.clone(),
-                        id: row.folder_id.unwrap_or(0),
+                    // 直读行：点行名直接进这个目录（后台扫描照片），
+                    // 与旧的 FS 树一致；索引行仍走 `OpenFolder`（由 app 判定
+                    // 该路径是否落在某个直读根下）。
+                    actions.push(if row.direct {
+                        SidebarAction::DirectOpen(row.path.clone())
+                    } else {
+                        SidebarAction::OpenFolder {
+                            path: row.path.clone(),
+                            id: row.folder_id.unwrap_or(0),
+                        }
                     });
                 }
                 if resp.secondary_clicked() {
@@ -2020,6 +2024,7 @@ mod imported_index_tests {
             has_children: false,
             collapsed: false,
             depth: 1,
+            direct: false,
         }
     }
 
@@ -2195,5 +2200,105 @@ mod m51_folder_tree_height_tests {
             code.contains(".max_height(slot.max_h)"),
             "`render_tree_rows` 的高度必须由调用方传入"
         );
+    }
+}
+
+#[cfg(test)]
+mod direct_merge_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn row(path: &str, depth: usize, id: Option<i64>, count: u32) -> FolderRowView {
+        FolderRowView {
+            path: path.to_string(),
+            name: path.rsplit('/').next().unwrap_or(path).to_string(),
+            folder_id: id,
+            count,
+            has_children: depth == 0,
+            collapsed: false,
+            depth,
+            direct: false,
+        }
+    }
+
+    fn node(path: &str, name: &str, depth: usize) -> picasa_core::DirectTreeNode {
+        picasa_core::DirectTreeNode::new(path, name, depth)
+    }
+
+    #[test]
+    fn path_is_same_or_under_does_not_match_sibling_prefixes() {
+        assert!(path_is_same_or_under("/a/b", "/a/b"));
+        assert!(path_is_same_or_under("/a/b/c", "/a/b"));
+        // `/a/bc` 不是 `/a/b` 的子路径——字符串前缀判断会在这里出错。
+        assert!(!path_is_same_or_under("/a/bc", "/a/b"));
+        assert!(!path_is_same_or_under("/a", "/a/b"));
+    }
+
+    #[test]
+    fn merge_turns_the_db_root_row_into_a_direct_row() {
+        let rows = vec![row("/p", 0, Some(7), 3), row("/p/old", 1, Some(8), 1)];
+        let mut tree = node("/p", "p", 0);
+        tree.expanded = true;
+        tree.photo_count = 12;
+        tree.set_children(vec![
+            ("A".to_string(), PathBuf::from("/p/A"), 7),
+            ("B".to_string(), PathBuf::from("/p/B"), 5),
+        ]);
+
+        let merged = merge_direct_tree(&rows, &tree);
+
+        // 根行原地换成直读行，两张 FS 子目录接在后面
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].path, "/p");
+        assert!(merged[0].direct, "根行必须转成直读行，才能点行名进目录");
+        assert_eq!(merged[0].count, 12, "计数取 FS 扫描的全树口径");
+        assert!(merged[0].has_children);
+        assert!(!merged[0].collapsed);
+        assert_eq!(merged[1].path, "/p/A");
+        assert_eq!(merged[1].depth, 1, "子目录缩进在根行下一级");
+        assert_eq!(merged[1].count, 7);
+        assert!(merged[1].direct);
+        assert_eq!(merged[2].path, "/p/B");
+        // 直读根之下的 DB 行不再重复出现
+        assert!(merged.iter().all(|r| r.path != "/p/old"));
+    }
+
+    #[test]
+    fn merge_keeps_a_collapsed_direct_root_without_children() {
+        let rows = vec![row("/p", 0, Some(7), 0)];
+        let mut tree = node("/p", "p", 0);
+        tree.expanded = false;
+        tree.photo_count = 9;
+        tree.set_children(vec![("A".to_string(), PathBuf::from("/p/A"), 9)]);
+
+        let merged = merge_direct_tree(&rows, &tree);
+
+        assert_eq!(merged.len(), 1, "收起时不摊平子目录");
+        assert_eq!(merged[0].count, 9);
+    }
+
+    #[test]
+    fn merge_under_an_ancestor_keeps_the_ancestor_and_skips_db_children() {
+        // 这里 `/p/sub` 在 DB 里**没有**对应行（用户点进了直读根的下一层，
+        // 那一层还没建索引）：锚点是 `/p`，直读根自己作为一行接在锚点下一级。
+        let rows = vec![row("/p", 0, Some(7), 0), row("/q", 0, Some(10), 0)];
+        let mut tree = node("/p/sub", "sub", 0);
+        tree.expanded = true;
+        tree.photo_count = 4;
+        tree.set_children(vec![("X".to_string(), PathBuf::from("/p/sub/X"), 4)]);
+
+        let merged = merge_direct_tree(&rows, &tree);
+
+        let paths: Vec<&str> = merged.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, vec!["/p", "/p/sub", "/p/sub/X", "/q"]);
+        // 锚点（索引行）自己照画
+        assert!(!merged[0].direct);
+        // 直读根作为直读行接在锚点下一级，缩进跟锚点的孩子对齐
+        assert!(merged[1].direct);
+        assert_eq!(merged[1].depth, 1);
+        assert_eq!(merged[1].count, 4);
+        // FS 子目录再下一级
+        assert_eq!(merged[2].depth, 2);
+        assert!(merged[2].direct);
     }
 }

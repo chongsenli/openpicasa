@@ -46,6 +46,22 @@ pub const LEFT_W: f32 = 300.0;
 /// 胶片条高（S10：72）。
 pub const FILM_H: f32 = 72.0;
 
+/// 顶栏内容左端让出的宽度：macOS 用 `fullsize_content_view` 把红绿灯嵌进顶栏
+/// 左端（实测占 x≈16..68），标题与返回按钮必须从它右边起排，否则会重叠。
+/// 与 `topbar.rs` 的 `traffic_w = 78.0` 同源。
+const TRAFFIC_W: f32 = if cfg!(target_os = "macos") { 78.0 } else { 0.0 };
+
+/// 顶栏「返回」按钮的位置。
+///
+/// 单独抽出来是为了让「红绿灯区域不被覆盖」能被单测钉住——这段几何在
+/// egui 自截图里看不见（原生按钮不进帧缓冲），只能靠断言守。
+fn back_rect(top: Rect) -> Rect {
+    Rect::from_center_size(
+        pos2(top.left() + TRAFFIC_W + 26.0, top.center().y),
+        Vec2::splat(28.0),
+    )
+}
+
 /// 暗场画布：亮色主题下用 `#141517`，暗色主题再压一档。
 fn stage_bg(theme: &Theme) -> Color32 {
     if theme.dark {
@@ -463,8 +479,8 @@ fn draw_topbar(
     let id = ui.scope_id();
     let cy = top.center().y;
 
-    // 返回（关窗）
-    let back_r = Rect::from_center_size(pos2(top.left() + 26.0, cy), Vec2::splat(28.0));
+    // 返回（关窗）；macOS 上让开红绿灯
+    let back_r = back_rect(top);
     let back = ui.interact(back_r, id.with("ed-back"), Sense::click());
     if back.hovered() {
         painter.circle_filled(back_r.center(), 13.0, theme.sidebar_hover);
@@ -483,9 +499,10 @@ fn draw_topbar(
 
     // 标题 + 元信息
     let name_font = crate::theme::semibold(13.5);
+    let title_x = back_r.right() + 8.0;
     txt(
         painter,
-        pos2(top.left() + 46.0, cy - 8.0),
+        pos2(title_x, cy - 8.0),
         Align2::LEFT_CENTER,
         format!("{} · 照片编辑", ed.name),
         name_font.clone(),
@@ -494,7 +511,7 @@ fn draw_topbar(
     let (sw, sh) = ed.src.dimensions();
     txt(
         painter,
-        pos2(top.left() + 46.0, cy + 9.0),
+        pos2(title_x, cy + 9.0),
         Align2::LEFT_CENTER,
         format!("{sw} × {sh} · 编辑不写回原文件"),
         FontId::proportional(10.5),
@@ -505,10 +522,7 @@ fn draw_topbar(
     if ed.stack.can_undo() {
         let title = format!("{} · 照片编辑", ed.name);
         let tw = text_width(painter, &title, &name_font);
-        let badge_r = Rect::from_min_size(
-            pos2(top.left() + 46.0 + tw + 10.0, cy - 9.0),
-            vec2(76.0, 18.0),
-        );
+        let badge_r = Rect::from_min_size(pos2(title_x + tw + 10.0, cy - 9.0), vec2(76.0, 18.0));
         rrect(painter, badge_r, 5.0, theme.accent_soft);
         txt(
             painter,
@@ -1962,6 +1976,18 @@ const _: f32 = Metrics::SIDEBAR_DEFAULT_W;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// macOS 红绿灯嵌在编辑台顶栏左端（x≈16..68），返回按钮不能压上去。
+    ///
+    /// egui 自截图不含原生按钮，这条几何只能靠断言守。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn back_button_clears_macos_traffic_lights() {
+        let top = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, TOPBAR_H));
+        let r = back_rect(top);
+        assert!(r.left() >= 70.0, "返回按钮压到红绿灯：left={}", r.left());
+        assert!(r.center().x > 68.0 + 14.0, "命中区也别盖住红绿灯");
+    }
 
     #[test]
     fn effects_cover_the_documented_twelve_without_lucky() {
