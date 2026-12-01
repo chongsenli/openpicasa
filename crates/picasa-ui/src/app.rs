@@ -117,6 +117,31 @@ fn add_tree_counts(node: &mut picasa_core::DirectTreeNode, dir: &std::path::Path
     walk(node, &target, n);
 }
 
+/// M6 直读树：用扫描收尾的**完整口径覆盖**树上计数（覆盖，不是累加）。
+///
+/// 流式批次已经往 `direct_dir_counts` 累加过增量，收尾再 `+=` 一遍就是双倍
+///（实机：`pap.er` 135 张显示成 282 张）。这里先按目录写"直接在当前目录里"
+/// 的张数，再自底向上把子树总数加到父节点，根节点即全树总数。
+fn set_tree_counts(
+    node: &mut picasa_core::DirectTreeNode,
+    counts: &std::collections::HashMap<String, u32>,
+) -> u32 {
+    let mut total = 0;
+    if let Some(children) = node.children.as_mut() {
+        for c in children.iter_mut() {
+            total += set_tree_counts(c, counts);
+        }
+    }
+    let own = counts
+        .get(&picasa_core::paths::canonical_string(std::path::Path::new(
+            &node.path,
+        )))
+        .copied()
+        .unwrap_or(0);
+    node.photo_count = total.saturating_add(own);
+    node.photo_count
+}
+
 /// M6 直读树：按路径递归查找节点（只读）。
 pub(crate) fn find_direct_node<'a>(
     node: &'a picasa_core::DirectTreeNode,
@@ -2665,14 +2690,16 @@ impl OpenPicasaApp {
                                 }
                             }
                             // 建树后应用目录计数：Done 给的是**全树完整口径**
-                            // （照片到 2 万张上限后仍继续数目录），直接覆盖流式期间的增量。
+                            //（照片到 2 万张上限后仍继续数目录），覆盖流式期间的增量。
                             self.direct_dir_counts = counts.into_iter().collect();
                             if let Some(tree) = self.direct_tree.as_mut() {
-                                let all: Vec<(std::path::PathBuf, u32)> =
-                                    self.direct_dir_counts.drain().collect();
-                                for (dir, n) in all {
-                                    add_tree_counts(tree, &dir, n);
-                                }
+                                let by_dir: std::collections::HashMap<String, u32> = self
+                                    .direct_dir_counts
+                                    .iter()
+                                    .map(|(dir, n)| (picasa_core::paths::canonical_string(dir), *n))
+                                    .collect();
+                                let full = set_tree_counts(tree, &by_dir);
+                                tree.photo_count = full.max(n as u32);
                             }
                             self.sidebar_groups_dirty = true;
                             self.refresh_view_header();
@@ -4077,23 +4104,27 @@ impl OpenPicasaApp {
                     self.enter_direct_for_root(std::path::Path::new(&root));
                     self.lib.toast = Some(("这个文件夹直接读文件，不走索引".into(), 2.5));
                 } else {
+                    // 先离开直读、再切视图：`Library::set_view` 在 `direct_root`
+                    // 还在时会跳过 `reload_photos`（直读列表由扫描线程维护），
+                    // 于是新视图一张都不加载——实机「点索引文件夹变 0 张、
+                    // 中间写着『没有符合条件的照片』」。
+                    self.exit_direct_mode();
                     if let Err(e) = self.lib.set_view(View::Folder(id)) {
                         tracing::warn!(error = %e, "切换视图失败");
                     }
-                    // 这条入口同样会离开直读（`set_view` 清 `direct_root`），
-                    // 直读侧状态必须一起清，否则再进同一个文件夹会被护栏跳过。
-                    self.leave_direct_mode();
                 }
                 self.sidebar_groups_dirty = true;
                 self.restore_scroll = Some(0.0);
                 self.viewer = None;
             }
             SidebarAction::ShowView(view) => {
+                // M6：换到索引视图 = 离开直读，丢掉直读树（重新导入时会重建）。
+                // 顺序和 `OpenFolder` 一样：先收直读状态，`set_view` 才会真的
+                // 去查库加载照片（直读期间它是空操作）。
+                self.exit_direct_mode();
                 if let Err(e) = self.lib.set_view(view) {
                     tracing::warn!(error = %e, "切换视图失败");
                 }
-                // M6：换到索引视图 = 离开直读，丢掉直读树（重新导入时会重建）。
-                self.leave_direct_mode();
                 // IDX-22 P1：「本视图 N」跟着范围走，换视图必须重算。
                 self.sidebar_groups_dirty = true;
                 self.restore_scroll = Some(0.0);
@@ -6257,6 +6288,12 @@ impl OpenPicasaApp {
     ///
     /// 返回是否真的清过。
     fn leave_direct_mode(&mut self) -> bool {
+        // 只清 App 侧；库侧的 `direct_root` 由调用方负责（`set_view` 会清）。
+        //
+        // ⚠️ 库侧还在直读时必须**直接返回**：`ui()` 每帧都调一次本函数做兜底，
+        // 少了这道闸，进入直读的下一帧就会把 `direct_pending_root` 清掉——
+        // 实测表现为扫描 14 ms 完成、结果被 `丢弃过期的直读结果`，照片区一张
+        // 都画不出来。想主动退出请用 [`Self::exit_direct_mode`]。
         if self.lib.direct_root_path().is_some() {
             return false;
         }
@@ -6281,6 +6318,27 @@ impl OpenPicasaApp {
             tracing::warn!(error = %e, "退出直读后重建目录树失败");
         }
         true
+    }
+
+    /// 主动离开直读：库侧 `direct_root` + App 侧状态一起收，并按当前视图重载照片。
+    ///
+    /// 顺序很重要。`Library::reload_photos` 在 `direct_root.is_some()` 时是空操作
+    ///（直读列表由扫描线程维护），所以**先** `exit_direct_root()` 再让调用方的
+    /// `set_view` 去查库；这里补的那次重载负责「已经 set_view 过了」的调用方
+    ///（顺序反了就会 0 张 + 空态「没有符合条件的照片」）。
+    fn exit_direct_mode(&mut self) -> bool {
+        let lib_direct = self.lib.direct_root_path().is_some();
+        if lib_direct && let Err(e) = self.lib.exit_direct_root() {
+            tracing::warn!(error = %e, "退出直读根失败");
+        }
+        let had = self.leave_direct_mode() || lib_direct;
+        if had {
+            if let Err(e) = self.lib.reload_photos() {
+                tracing::warn!(error = %e, "退出直读后重载照片失败");
+            }
+            self.reload_now = true;
+        }
+        had
     }
 
     fn enter_direct_for_root(&mut self, root: &std::path::Path) {
@@ -6550,8 +6608,8 @@ impl OpenPicasaApp {
             if let Ok(db) = self.lib.db() {
                 let _ = db.set_setting_raw(&format!("m6_direct_root:{}", req.wanted), None);
             }
-            // 先退出直读（清掉 pending / 子目录缓存并重建树），再登记根 + 建索引。
-            self.leave_direct_mode();
+            // 先退出直读（库侧根 + pending / 子目录缓存 + 重建树），再登记根 + 建索引。
+            self.exit_direct_mode();
             self.lib.add_root(&dir);
             self.lib.save_prefs();
             if let Err(e) = self.lib.reload_tree() {
@@ -7386,5 +7444,34 @@ mod m4_tests {
         assert_eq!(album_id_by_name(&ids, "人物"), Some(7));
         assert_eq!(album_id_by_name(&ids, "不存在"), None);
         assert_eq!(album_id_by_name(&[], "任何"), None);
+    }
+
+    /// M6.1：扫描收尾的目录计数必须**覆盖**而不是累加。
+    ///
+    /// 实机 bug：`pap.er` 135 张显示成 282 张——流式批次已经往 `photo_count`
+    /// 加过增量，收尾又把完整口径 `+=` 了一遍。
+    #[test]
+    fn tree_counts_are_written_not_accumulated() {
+        let mut root = picasa_core::DirectTreeNode::new("/p", "p", 0);
+        root.set_children(vec![
+            ("a".to_string(), std::path::PathBuf::from("/p/a"), 0),
+            ("b".to_string(), std::path::PathBuf::from("/p/b"), 0),
+        ]);
+        root.photo_count = 147; // 流式阶段留下的值，必须被覆盖
+        let mut counts = std::collections::HashMap::new();
+        counts.insert("/p".to_string(), 135u32);
+        counts.insert("/p/a".to_string(), 10u32);
+        counts.insert("/p/b".to_string(), 10u32);
+        let total = super::set_tree_counts(&mut root, &counts);
+        assert_eq!(total, 155, "根计数 = 本层 135 + 子树 20");
+        assert_eq!(root.photo_count, 155);
+        let kids: Vec<u32> = root
+            .children
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|c| c.photo_count)
+            .collect();
+        assert_eq!(kids, vec![10, 10]);
     }
 }

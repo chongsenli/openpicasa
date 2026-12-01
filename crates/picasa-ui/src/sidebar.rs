@@ -779,28 +779,15 @@ fn album_covers(ui: &mut Ui, ctx: &mut SidebarCtx<'_>, actions: &mut Vec<Sidebar
 
 fn favorites(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut Vec<SidebarAction>) {
     let t = *ctx.theme;
-    // M6 直读：这一组**整组只显示当前目录**。
+    // M6.1：这一组在两种模式下**都画同样三行**，位置和顺序不随模式变。
     //
-    // 「所有照片 / 最近更改 / 星标」三个入口全是索引库视图（数字来自
-    // `folders` 表计数与 `starred_ids()`）。直读的照片没进索引，画出这些
-    // 数字就是「写着 N 张、点进去没有」——用户实机反馈「索引都删了为什么
-    // 还能读索引库」正是这条：`total_in_db` 是索引库缓存值。
-    if ctx.direct_tree.is_some() {
-        let n = lib.photos_total.max(lib.photos.len());
-        let row = fav_row(
-            ui,
-            &t,
-            "当前文件夹",
-            Some(n as u64),
-            Icon::PhotoStack,
-            true,
-            true,
-            ctx.has_focus,
-        );
-        row.on_hover_text("直接读文件模式的照片数（不进索引库）");
-        // 用户 2026-11-29：不要「回到图库」这一行 —— 直读时左栏只留当前目录。
-        return;
-    }
+    // 直读时这里曾经整组换成一行「当前文件夹」——因为「所有照片 / 最近更改 /
+    // 星标」的数字来自索引库，直读照片不在库里。但用户实机反馈「点击直读
+    // 文件夹和索引文件夹，sidebar 的目录树在变化」：换模式就换结构，左栏整个
+    // 跳一下、行也换位置。现在结构固定，直读时三行置灰（`enabled = false`），
+    // 点不动但位置不变。
+    let direct_on = ctx.direct_tree.is_some();
+    let direct_hint = "直接读文件模式：照片都在当前文件夹里，这些视图需要索引";
     // 星标与「所有照片」共用一份 `starred_only`：开着时只高亮星标，
     // 否则两行同时亮，点「所有照片」看起来像没离开星标视图。
     let starred_on = lib.filter.as_ref().is_some_and(|f| f.starred_only);
@@ -811,11 +798,13 @@ fn favorites(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut Vec
         "所有照片",
         Some(lib.total_in_db),
         Icon::PhotoStack,
-        matches!(lib.view, View::All) && !starred_on,
-        true,
+        !direct_on && matches!(lib.view, View::All) && !starred_on,
+        !direct_on,
         ctx.has_focus,
     );
-    if row.clicked() {
+    if direct_on {
+        row.on_hover_text(direct_hint);
+    } else if row.clicked() {
         actions.push(SidebarAction::ShowView(View::All));
     }
     // 最近更改
@@ -825,11 +814,13 @@ fn favorites(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut Vec
         "最近更改",
         None,
         Icon::Album,
-        matches!(lib.view, View::Recent),
-        true,
+        !direct_on && matches!(lib.view, View::Recent),
+        !direct_on,
         ctx.has_focus,
     );
-    if row.clicked() {
+    if direct_on {
+        row.on_hover_text(direct_hint);
+    } else if row.clicked() {
         actions.push(SidebarAction::ShowView(View::Recent));
     }
     // 星标：M4 起可用——切「只看收藏」筛选（数据只存应用库，不写照片文件）。
@@ -838,7 +829,11 @@ fn favorites(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut Vec
     // 调 `lib.db()` 再拿一次锁：std Mutex 不可重入，重入 = 主线程自我死锁
     // （2026-11-02 实测：启动首帧 hang 127 s，主线程与 op-index 互锁——
     // 与 `app.rs` new() 里 `enqueue_retry` 那条教训是同一类错误）。
-    let count = ctx.db.starred_ids().ok().map(|v| v.len() as u64);
+    let count = if direct_on {
+        None
+    } else {
+        ctx.db.starred_ids().ok().map(|v| v.len() as u64)
+    };
     let row = fav_row(
         ui,
         &t,
@@ -846,19 +841,22 @@ fn favorites(ui: &mut Ui, lib: &Library, ctx: &SidebarCtx<'_>, actions: &mut Vec
         count,
         // 原型侧栏这一行是五角星（`icon("star", 15)`），心形只用于收藏按钮。
         Icon::Star,
-        starred_on,
-        true,
+        !direct_on && starred_on,
+        !direct_on,
         ctx.has_focus,
     );
-    if row.clicked() {
-        actions.push(SidebarAction::ToggleStarredFilter);
-    }
-    row.on_hover_text(if starred_on {
-        "正在只看收藏的照片，再点一次显示全部"
+    if direct_on {
+        row.on_hover_text(direct_hint);
     } else {
-        "只看收藏（星标）的照片"
-    });
-
+        if row.clicked() {
+            actions.push(SidebarAction::ToggleStarredFilter);
+        }
+        row.on_hover_text(if starred_on {
+            "正在只看收藏的照片，再点一次显示全部"
+        } else {
+            "只看收藏（星标）的照片"
+        });
+    }
 }
 
 /// M6 P0-4：年份列表（独立「时间」组）。
@@ -1571,8 +1569,13 @@ fn render_tree_rows(
                 } else {
                     rect.right() - 14.0
                 };
+                // 直读根在「没进去」的时候，DB 里那点计数是**过期的索引数**
+                //（实机：pap.er 目录里 147 张，库里残留的 folders 行是 135）。
+                // 进直读后计数按 FS 实际扫描结果盖上去，所以这里先不显示，
+                // 免得同一个目录在两种模式下报两个数。
+                let stale_direct = !row.direct && ctx.direct_roots.iter().any(|r| row.path == *r);
                 let mut count_w = 0.0;
-                if row.count > 0 {
+                if row.count > 0 && !stale_direct {
                     let text = row.count.to_string();
                     count_w = painter
                         .layout_no_wrap(text.clone(), count_font.clone(), t.sidebar_section_text)
