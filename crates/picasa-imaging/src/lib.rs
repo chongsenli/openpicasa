@@ -22,7 +22,7 @@ mod thumb;
 
 pub use decode::{decode, decode_oriented, probe_dimensions};
 pub use cloud::{CLOUD_ONLY_REASON, has_local_content, meta_has_local_content};
-pub use dims::{Dims, DimsError, probe_dims};
+pub use dims::{Dims, DimsError, probe_dims, probe_dims_cheap};
 pub use exif::{ExifSummary, probe};
 pub use histogram::{Histogram, histogram};
 pub use format::{

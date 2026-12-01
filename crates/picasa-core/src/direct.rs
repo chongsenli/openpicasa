@@ -215,9 +215,10 @@ type FileMeta = (PathBuf, fs::Metadata);
 /// 瀑布，所有照片都变成同一个正方形」。直读照片不入库，`DimsService` 也回填
 /// 不了（它按 DB id 查），所以必须在这里就地拿到。
 ///
-/// 探测是并行做的（`rayon`）：一次 300 张的批次，串行读 300 个文件头的
-/// I/O 会明显拖慢首批出图。拿不到（HEIC/AVIF/RAW 的尺寸不在文件头里、
-/// 或文件根本读不了）就仍是 `None`，由 UI 在缩略图就绪后按贴图尺寸补。
+/// 探测是并行做的（`rayon`），且只走**便宜路径** [`picasa_imaging::probe_dims_cheap`]：
+/// HEIC/AVIF/RAW 的尺寸不在文件头里，那里直接判 `Unknown` 而不是解全图
+///（实测 147 张 HEIC 解全图要 11.5 s，首批出图被拖到十几秒）。拿不到的仍是
+/// `None`，由 UI 在缩略图就绪后按贴图尺寸补——那条路的解码本来就要做。
 fn make_rows(files: Vec<FileMeta>) -> Vec<PhotoRow> {
     use rayon::prelude::*;
     files.into_par_iter().map(|(p, m)| make_row(p, m)).collect()
@@ -231,10 +232,11 @@ fn make_row(path: PathBuf, meta: fs::Metadata) -> PhotoRow {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    // 只读 EXIF/文件头；`probe_dims` 拿到的是**未摆正**的原始尺寸，
+    // 只读 EXIF/文件头（`probe_dims_cheap` 不会为 HEIC 解全图）；拿到的是
+    // **未摆正**的原始尺寸，
     // 与库里索引照片的 `width/height` 同一口径（方向折算留给绘制时的
     // `GridLayout` 按 `orientation` 换宽高）。
-    let dims = picasa_imaging::probe_dims(&path).ok();
+    let dims = picasa_imaging::probe_dims_cheap(&path).ok();
     PhotoRow {
         id: stable_photo_id(&path),
         folder_id: 0,
@@ -391,6 +393,9 @@ fn walk_stream(
             }
         }
     }
+    // 目录走完就送一批：扁平大目录（实机 147 张 HEIC 在一个目录里）以前要攒到
+    // `STREAM_BATCH` 或整个 walk 结束才发，用户盯着空网格等十几秒。
+    st.flush();
 }
 
 /// 实际扫描实现（带深度/数量上限）。返回 `DirectScan` 而不是 Result：
@@ -640,6 +645,32 @@ mod integration_tests {
             assert!(r.width.is_none(), "假文件头不该探出宽高");
             assert!(r.abs_path().exists(), "合成路径必须能喂给 ThumbService");
         }
+    }
+
+    /// 每个目录走完就送一批：修复前要攒满 `STREAM_BATCH`(300) 或整个 walk 结束
+    /// 才 `flush`，扁平大目录（实机 147 张 HEIC 在一个目录里）一张都不出，
+    /// 用户盯着「0 张 · 这里还没有照片」等十几秒。
+    #[test]
+    fn streams_a_batch_as_each_directory_finishes() {
+        let (_d, root) = fixture("stream");
+        for i in 0..5 {
+            fs::write(root.join(format!("p{i}.jpg")), b"\xFF\xD8\xFF\xE0p").unwrap();
+        }
+        for i in 0..5 {
+            fs::write(root.join("sub").join(format!("q{i}.png")), b"\x89PNG\r\n\x1A\nq").unwrap();
+        }
+
+        let (mut batches, mut rows) = (0usize, 0usize);
+        let scan = scan_direct_streaming(&root, 3, 10_000, || false, |b| {
+            batches += 1;
+            rows += b.rows.len();
+        });
+        assert_eq!(rows, 13, "fixture 3 张 + 新增 10 张全部送出");
+        assert!(
+            batches >= 2,
+            "两个目录应该各自成批（实际 {batches} 批），否则首批要等整个扫描结束"
+        );
+        assert!(scan.rows.is_empty(), "照片全部经批次送出，收尾不再回传整表");
     }
 
     /// 真图片必须带出宽高：瀑布流按这个比例排格子，缺了就只能按 1:1 摆，

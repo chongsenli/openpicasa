@@ -72,7 +72,23 @@ impl std::fmt::Display for DimsError {
 }
 
 /// 只读探测一张图的宽高与方向。
+///
+/// HEIC / AVIF / RAW 的文件头里没有尺寸，这条路径会**全解码**换尺寸
+/// （`0.5~1 s`/张，见下面的注释）——批量场景请用 [`probe_dims_cheap`]。
 pub fn probe_dims(path: &Path) -> Result<Dims, DimsError> {
+    probe_dims_impl(path, true)
+}
+
+/// 只读探测，**绝不解全图**：HEIC / AVIF / RAW 直接返回 [`DimsError::Unknown`]。
+///
+/// 给「扫描时顺手拿宽高」用（直读文件夹的 `make_rows`）：那里一次要处理成百上千张，
+/// 每张 0.5~1 s 的全解码会把首批出图拖到十几秒（实测 147 张 HEIC 11.5 s）。
+/// 拿不到的交给缩略图就绪后按贴图尺寸补，那条路的解码本来就要做，等于零成本。
+pub fn probe_dims_cheap(path: &Path) -> Result<Dims, DimsError> {
+    probe_dims_impl(path, false)
+}
+
+fn probe_dims_impl(path: &Path, decode_heic: bool) -> Result<Dims, DimsError> {
     let file = File::open(path).map_err(DimsError::Unreachable)?;
     let mut reader = BufReader::new(file);
 
@@ -125,6 +141,10 @@ pub fn probe_dims(path: &Path) -> Result<Dims, DimsError> {
                 crate::format::SniffedFormat::Heic
                 | crate::format::SniffedFormat::Avif
                 | crate::format::SniffedFormat::RawContainer => {
+                    if !decode_heic {
+                        // 便宜路径：不解全图，交给缩略图就绪后补尺寸。
+                        return Err(DimsError::Unknown);
+                    }
                     return crate::decode(path)
                         .map(|img| Dims {
                             width: img.width(),
@@ -246,6 +266,27 @@ mod tests {
         let d = probe_dims(&p).unwrap();
         assert_eq!((d.width, d.height), (4000, 3000), "返回原始尺寸，不折算");
         assert_eq!(d.orientation, 6, "方向要读出来，折算交给生成列");
+    }
+
+    /// 便宜路径必须**在碰解码器之前**返回：HEIC 全解码 0.5～1 s/张，
+    /// 直读扫描一次几百张，走那条路首批出图要等十几秒（实机 147 张 11.5 s）。
+    #[test]
+    fn cheap_probe_never_decodes_heif() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("photo.heic");
+        // 只写 32 字节的 ISOBMFF 头：真实解码器会说「不是有效 HEIF」，
+        // 这里要的是「根本没去解码」——判成 Unknown 且立即返回。
+        let mut head = vec![0u8; 32];
+        head[4..8].copy_from_slice(b"ftyp");
+        head[8..12].copy_from_slice(b"heic");
+        std::fs::write(&p, &head).unwrap();
+
+        let err = probe_dims_cheap(&p).unwrap_err();
+        assert!(
+            matches!(err, DimsError::Unknown),
+            "HEIF 在便宜路径上直接判 Unknown，不解全图"
+        );
+        assert!(!err.is_retryable(), "认得出格式但没尺寸 → 终态，等缩略图补");
     }
 
     #[test]

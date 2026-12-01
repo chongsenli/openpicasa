@@ -2286,6 +2286,8 @@ pub enum EmptyReason {
     Library,
     /// 搜索或筛选把结果收成了空。不要引导去添加文件夹。
     NoMatches,
+    /// 直接读文件模式正在扫这个目录：不是「没有照片」，是「还没读完」。
+    Loading,
 }
 
 /// 当前列表是不是被搜索或筛选收窄过。
@@ -2312,10 +2314,15 @@ const EMPTY_GRID_HINT: &str = "点顶栏「导入」添加照片文件夹，选�
 const NO_MATCH_TITLE: &str = "没有符合条件的照片";
 const NO_MATCH_HINT: &str = "当前搜索或筛选没有结果";
 
+/// 直读扫描中的占位文案：别让用户以为这个文件夹是空的。
+const LOADING_TITLE: &str = "正在读取文件夹…";
+const LOADING_HINT: &str = "直接读文件模式正在扫描这个目录，照片会随读随显示";
+
 fn empty_grid_lines(reason: EmptyReason) -> (&'static str, &'static str) {
     match reason {
         EmptyReason::Library => ("这里还没有照片", EMPTY_GRID_HINT),
         EmptyReason::NoMatches => (NO_MATCH_TITLE, NO_MATCH_HINT),
+        EmptyReason::Loading => (LOADING_TITLE, LOADING_HINT),
     }
 }
 

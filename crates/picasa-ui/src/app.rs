@@ -3819,7 +3819,12 @@ impl OpenPicasaApp {
                     &mut self.atlas,
                     self.zoom.cell_px(),
                     self.grid_show_filename,
-                    grid::empty_reason(&self.lib.search, self.lib.filter.as_ref()),
+                    if self.direct_pending_root.is_some() {
+                        // 直读扫描还没回来：空网格要说「正在读取」，不是「没有照片」。
+                        grid::EmptyReason::Loading
+                    } else {
+                        grid::empty_reason(&self.lib.search, self.lib.filter.as_ref())
+                    },
                     Metrics::STATUS_H,
                 );
                 drop(db);
