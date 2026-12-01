@@ -1122,6 +1122,31 @@ impl OpenPicasaApp {
         }
     }
 
+    /// 缩略图就绪时，把它的像素尺寸补进内存里的 `PhotoRow`（**不写库**）。
+    ///
+    /// 瀑布流按真实宽高比排格子，宽高缺失只能按 1:1 占位——实机表现就是用户
+    /// 说的「点纵向瀑布，所有照片都变成同一个高度和宽度」。直读照片在扫描时
+    /// 已经探过文件头（`direct::make_rows`），但 HEIC/AVIF/RAW 的尺寸不在文件头
+    /// 里，索引库里也有一批历史 NULL（要等 `DimsService` 排队回填）。缩略图解完
+    /// 尺寸一定有了，这里顺手补上：下一帧 masonry 就会重排（`GridCache` 的
+    /// `dims_sig` 由「宽高是否齐全」决定，补齐一张就换 key）。
+    ///
+    /// 缩略图已经按 EXIF 方向摆正，所以补进来的是**显示尺寸**，方向记 1。
+    fn note_thumb_dims(&mut self, photo_id: i64, w: u32, h: u32) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let Some(row) = self.lib.photos.iter_mut().find(|p| p.id == photo_id) else {
+            return;
+        };
+        if row.width.is_some() && row.height.is_some() {
+            return;
+        }
+        row.width = Some(w as i64);
+        row.height = Some(h as i64);
+        row.orientation = Some(1);
+    }
+
     /// 把「本帧视口里有哪些照片、离屏多远」告诉纹理账本（`07` §6.1 PERF-08）。
     ///
     /// 屏距按**行**折算：一屏 ≈ `ROWS_PER_SCREEN_ESTIMATE` 行，
@@ -2674,8 +2699,14 @@ impl OpenPicasaApp {
         let mut need_reload = false;
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
-                CoreEvent::ThumbReady { photo_id, jpeg, .. } => {
+                CoreEvent::ThumbReady {
+                    photo_id,
+                    w,
+                    h,
+                    jpeg,
+                } => {
                     self.cache.insert_jpeg(photo_id, jpeg);
+                    self.note_thumb_dims(photo_id, w, h);
                 }
                 CoreEvent::ThumbFailed { photo_id, reason } => {
                     if reason == picasa_imaging::CLOUD_ONLY_REASON {

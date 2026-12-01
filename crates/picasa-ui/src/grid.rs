@@ -118,6 +118,27 @@ pub struct GridLayout {
     masonry_buckets: Vec<(f32, f32)>,
 }
 
+/// 瀑布流的宽高比（宽 / 高）。
+///
+/// 宽高缺失按 1:1 占位：直读照片在扫描时就带了宽高，索引照片由 `DimsService`
+/// 回填，走到这里还缺的只有「还没探到」的那几张——先占个方格子，等宽高补上
+/// 再重排（`GridCache` 的 `dims_sig` 会因此换 key）。
+///
+/// EXIF 方向 5..8 表示显示时要转 90°，宽高必须互换：否则竖拍照片会被排成
+/// 一条横带，图片按竖向比例塞进横格还会被拉伸。
+fn masonry_ratio(row: &PhotoRow) -> f32 {
+    let (w, h) = match (row.width, row.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
+        _ => return 1.0,
+    };
+    let (w, h) = if matches!(row.orientation, Some(5..=8)) {
+        (h, w)
+    } else {
+        (w, h)
+    };
+    w as f32 / h as f32
+}
+
 impl GridLayout {
     pub fn build(
         photos: &[PhotoRow],
@@ -300,10 +321,7 @@ impl GridLayout {
                 let col_w = ((usable - gap * (cols as f32 - 1.0)) / cols as f32).max(cell * 0.5);
                 let mut col_y = vec![pad; cols];
                 for row in photos {
-                    let ratio = match (row.width, row.height) {
-                        (Some(w), Some(h)) if w > 0 && h > 0 => w as f32 / h as f32,
-                        _ => 1.0,
-                    };
+                    let ratio = masonry_ratio(row);
                     let h = (col_w / ratio).clamp(cell * 0.3, col_w * 4.0) + Metrics::FILENAME_H; // 文件名行跟在图下方，占位防重叠
                     // 最矮列贪心放置
                     let (ci, y) = col_y
@@ -327,13 +345,7 @@ impl GridLayout {
                 let slot_h = img_h + Metrics::FILENAME_H;
                 let widths: Vec<f32> = photos
                     .iter()
-                    .map(|row| {
-                        let ratio = match (row.width, row.height) {
-                            (Some(w), Some(h)) if w > 0 && h > 0 => w as f32 / h as f32,
-                            _ => 1.0,
-                        };
-                        (img_h * ratio).clamp(img_h * 0.3, img_h * 8.0)
-                    })
+                    .map(|row| (img_h * masonry_ratio(row)).clamp(img_h * 0.3, img_h * 8.0))
                     .collect();
                 let total_w: f32 = widths.iter().map(|w| w + gap).sum();
                 let rows = masonry_h_rows(viewport_w, viewport_h, slot_h, total_w);
@@ -3261,6 +3273,32 @@ mod tests {
                 "{px}px 的单元格总高没算上收紧后的图片格 + 文件名行"
             );
         }
+    }
+
+    /// EXIF 方向 5..8 = 显示时转 90°：宽高必须互换。
+    ///
+    /// 不换的话，竖拍照片（原始 400×200 + 方向 6）会被当成 2:1 的横图排进瀑布流，
+    /// 而贴图是按显示方向摆正的——格子横、图片竖，两者对不上。
+    #[test]
+    fn masonry_ratio_swaps_axes_for_rotated_photos() {
+        let mut p = photo(1, 1_300_000_000);
+        p.width = Some(400);
+        p.height = Some(200);
+        p.orientation = Some(1);
+        assert!(
+            (masonry_ratio(&p) - 2.0).abs() < 1e-6,
+            "方向 1 保持 2:1 横图"
+        );
+        p.orientation = Some(6);
+        assert!(
+            (masonry_ratio(&p) - 0.5).abs() < 1e-6,
+            "方向 6 要换成 1:2 竖构图"
+        );
+        p.orientation = Some(3);
+        assert!(
+            (masonry_ratio(&p) - 2.0).abs() < 1e-6,
+            "方向 3 只是 180°，不换轴"
+        );
     }
 
     /// 纵向瀑布流：不同宽高比的图给出不同高度，放进列内；列数由宽度与 cell 决定。

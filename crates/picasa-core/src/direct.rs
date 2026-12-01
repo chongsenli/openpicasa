@@ -180,8 +180,8 @@ pub struct DirectScan {
 /// `id` 从 `-1` 递减：`-1, -2, …`，每次调用都重新编号。调用方保证直读源
 /// 只有一个视图在显示；同一帧内这些 id 稳定即可。
 ///
-/// **不做内容嗅探**，只读元数据（`fs::metadata` → mtime / size）；宽高留 `None`
-/// 由 `ThumbService` 解码时回填（与云端占位文件的处理一致）。
+/// **不读像素**：元数据走 `fs::metadata`（mtime / size），宽高走
+/// `probe_dims`（EXIF / 文件头，见 [`make_rows`]）。两者都不解码图片。
 pub fn list_direct_photos(root: &Path, sort: SortSpec) -> std::io::Result<Vec<PhotoRow>> {
     Ok(list_direct_photos_cancellable(root, sort, || false).rows)
 }
@@ -209,40 +209,54 @@ pub struct StreamBatch {
 type FileMeta = (PathBuf, fs::Metadata);
 
 /// 把一批 `FileMeta` 变成 `PhotoRow`。
+///
+/// 宽高在这里就从文件头读出来（`probe_dims`，不解全图）：瀑布流按真实宽高比排
+/// 格子，若宽高留空，`build_masonry` 只能按 1:1 占位，实机表现就是「点纵向
+/// 瀑布，所有照片都变成同一个正方形」。直读照片不入库，`DimsService` 也回填
+/// 不了（它按 DB id 查），所以必须在这里就地拿到。
+///
+/// 探测是并行做的（`rayon`）：一次 300 张的批次，串行读 300 个文件头的
+/// I/O 会明显拖慢首批出图。拿不到（HEIC/AVIF/RAW 的尺寸不在文件头里、
+/// 或文件根本读不了）就仍是 `None`，由 UI 在缩略图就绪后按贴图尺寸补。
 fn make_rows(files: Vec<FileMeta>) -> Vec<PhotoRow> {
-    files
-        .into_iter()
-        .map(|(path, meta)| {
-            let mtime_s = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            PhotoRow {
-                id: stable_photo_id(&path),
-                folder_id: 0,
-                folder_path: paths::canonical_string(path.parent().unwrap_or(Path::new("/"))),
-                name: path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default(),
-                size_bytes: meta.len() as i64,
-                mtime_ns: mtime_s.saturating_mul(1_000_000_000),
-                width: None,
-                height: None,
-                orientation: None,
-                taken_at: None,
-                taken_at_src: 2,
-                thumb_state: ThumbState::Pending as i64,
-                decoder_ver: 0,
-                eff_taken_at: mtime_s,
-                starred: false,
-                rating: 0,
-                flag: false,
-            }
-        })
-        .collect()
+    use rayon::prelude::*;
+    files.into_par_iter().map(|(p, m)| make_row(p, m)).collect()
+}
+
+/// 单个文件记录 → `PhotoRow`（流式与非流式两条扫描路径共用）。
+fn make_row(path: PathBuf, meta: fs::Metadata) -> PhotoRow {
+    let mtime_s = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    // 只读 EXIF/文件头；`probe_dims` 拿到的是**未摆正**的原始尺寸，
+    // 与库里索引照片的 `width/height` 同一口径（方向折算留给绘制时的
+    // `GridLayout` 按 `orientation` 换宽高）。
+    let dims = picasa_imaging::probe_dims(&path).ok();
+    PhotoRow {
+        id: stable_photo_id(&path),
+        folder_id: 0,
+        folder_path: paths::canonical_string(path.parent().unwrap_or(Path::new("/"))),
+        name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        size_bytes: meta.len() as i64,
+        mtime_ns: mtime_s.saturating_mul(1_000_000_000),
+        width: dims.map(|d| d.width as i64),
+        height: dims.map(|d| d.height as i64),
+        orientation: dims.map(|d| d.orientation as i64),
+        taken_at: None,
+        taken_at_src: 2,
+        thumb_state: ThumbState::Pending as i64,
+        decoder_ver: 0,
+        eff_taken_at: mtime_s,
+        starred: false,
+        rating: 0,
+        flag: false,
+    }
 }
 
 /// 流式扫描：边扫边把照片分批回调出去，扫完返回顶层子目录清单。
@@ -388,6 +402,8 @@ pub fn scan_direct(
     max_photos: usize,
     cancel: impl Fn() -> bool,
 ) -> DirectScan {
+    use rayon::prelude::*;
+
     let mut files: Vec<(PathBuf, fs::Metadata)> = Vec::new();
     let mut top_subdirs: Vec<(String, PathBuf)> = Vec::new();
     collect_images(
@@ -406,39 +422,8 @@ pub fn scan_direct(
     }
 
     let rows: Vec<PhotoRow> = files
-        .into_iter()
-        .map(|(path, meta)| {
-            let folder = path.parent().unwrap_or(root);
-            let folder_str = paths::canonical_string(folder);
-            let mtime_s = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            PhotoRow {
-                id: stable_photo_id(&path),
-                folder_id: 0, // 直读行不对应任何 DB 文件夹
-                folder_path: folder_str,
-                name: path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default(),
-                size_bytes: meta.len() as i64,
-                mtime_ns: mtime_s.saturating_mul(1_000_000_000),
-                width: None,
-                height: None,
-                orientation: None,
-                taken_at: None,
-                taken_at_src: 2, // 文件修改时间
-                thumb_state: ThumbState::Pending as i64,
-                decoder_ver: 0,
-                eff_taken_at: mtime_s,
-                starred: false,
-                rating: 0,
-                flag: false,
-            }
-        })
+        .into_par_iter()
+        .map(|(path, meta)| make_row(path, meta))
         .collect();
     // 到达上限即标记截断：注意用调用方传入的 max_photos，不是全局常量
     // （测试与将来「每次看更多」的分页都要用不同上限）。
@@ -650,9 +635,30 @@ mod integration_tests {
         for r in &rows {
             assert!(r.id < 0);
             assert_eq!(r.thumb_state, ThumbState::Pending as i64);
-            assert!(r.width.is_none(), "宽高留给后台解码回填");
+            // 假文件头（几十字节的 `test-a` / `test-b`）探不出尺寸：留空，
+            // 由缩略图就绪后按贴图尺寸补（`app::App::note_thumb_dims`）。
+            assert!(r.width.is_none(), "假文件头不该探出宽高");
             assert!(r.abs_path().exists(), "合成路径必须能喂给 ThumbService");
         }
+    }
+
+    /// 真图片必须带出宽高：瀑布流按这个比例排格子，缺了就只能按 1:1 摆，
+    /// 实机表现是「点纵向瀑布，所有照片都变成同一个高度和宽度」。
+    #[test]
+    fn scan_probes_real_dimensions_from_the_file_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        // 200×100 的 PNG：`probe_dims` 从 IHDR 就能读出来，不解像素。
+        let img = image::RgbaImage::from_fn(200, 100, |_, _| image::Rgba([20, 40, 60, 255]));
+        img.save(root.join("wide.png")).unwrap();
+
+        let rows = list_direct_photos(&root, SortSpec::default()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].width, rows[0].height),
+            (Some(200), Some(100)),
+            "直读扫描必须带出真实宽高"
+        );
     }
 
     #[test]
