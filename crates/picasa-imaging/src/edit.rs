@@ -35,6 +35,11 @@ pub enum EditOp {
     AutoContrast,
     /// 自动调色：按通道均值做灰世界白平衡。
     AutoColor,
+    /// 中性色吸管：把取样到的颜色（`r,g,b` 0..=255）校正成同亮度的灰色。
+    ///
+    /// 保存的是**取样值**而不是算好的增益：同一张照片导出全尺寸时重放，
+    /// 增益一致，不会因为预览与导出的缩放差异偏色。
+    Neutral { r: u8, g: u8, b: u8 },
     /// 锐化 0..=1（3×3 反锐化掩模）。
     Sharpen(f32),
     /// 胶片颗粒 0..=1（确定性伪随机，同一张图每次一样）。
@@ -74,6 +79,7 @@ pub fn op_label(op: &EditOp) -> &'static str {
         EditOp::Contrast(_) => "对比度",
         EditOp::AutoContrast => "自动对比度",
         EditOp::AutoColor => "自动调色",
+        EditOp::Neutral { .. } => "中性色",
         EditOp::Sharpen(_) => "锐化",
         EditOp::Grain(_) => "胶片颗粒",
         EditOp::Sepia(_) => "褐色",
@@ -373,6 +379,28 @@ fn auto_color(img: &RgbaImage) -> RgbaImage {
     })
 }
 
+/// 中性色吸管：把取样的颜色校正成同亮度的灰。
+///
+/// 增益 = 目标亮度 / 该通道值，再夹在 0.4..=2.5——暗部取样会把增益撑到十几倍，
+/// 不夹的话整张图会炸成噪点。取样本身是用户在画面上点的那个像素，
+/// 所以这里不做「半强度」：Picasa 的吸管是所见即所得的一步校正。
+fn neutral(img: &RgbaImage, r: u8, g: u8, b: u8) -> RgbaImage {
+    let (r, g, b) = (r.max(1) as f32, g.max(1) as f32, b.max(1) as f32);
+    let target = (r + g + b) / 3.0;
+    let gain = [
+        (target / r).clamp(0.4, 2.5),
+        (target / g).clamp(0.4, 2.5),
+        (target / b).clamp(0.4, 2.5),
+    ];
+    map_rgb(img, move |r, g, b| {
+        (
+            clamp_u8(r as f32 * gain[0]),
+            clamp_u8(g as f32 * gain[1]),
+            clamp_u8(b as f32 * gain[2]),
+        )
+    })
+}
+
 fn sepia(img: &RgbaImage, t: f32) -> RgbaImage {
     let t = t.clamp(0.0, 1.0);
     map_rgb(img, move |r, g, b| {
@@ -627,6 +655,7 @@ pub fn apply(img: &RgbaImage, op: &EditOp) -> RgbaImage {
         EditOp::Contrast(c) => contrast(img, c),
         EditOp::AutoContrast => auto_contrast(img),
         EditOp::AutoColor => auto_color(img),
+        EditOp::Neutral { r, g, b } => neutral(img, r, g, b),
         EditOp::Sharpen(t) => sharpen(img, t),
         EditOp::Grain(t) => grain(img, t),
         EditOp::Sepia(t) => sepia(img, t),
@@ -845,6 +874,28 @@ mod tests {
     }
 
     #[test]
+    fn neutral_maps_the_sampled_color_to_gray() {
+        // 取样点 (200,160,120) 的目标亮度是 160：增益 0.8 / 1.0 / 1.333，
+        // 校正后整张图应落在同一个灰上。
+        let img = flat(200, 160, 120);
+        let out = apply(&img, &EditOp::Neutral { r: 200, g: 160, b: 120 });
+        let p = out.get_pixel(1, 1);
+        assert!((p[0] as i32 - p[1] as i32).abs() <= 2, "红绿没归到同一灰：{p:?}");
+        assert!((p[1] as i32 - p[2] as i32).abs() <= 2, "绿蓝没归到同一灰：{p:?}");
+        assert!((p[0] as i32 - 160).abs() <= 3, "亮度被改了：{p:?}");
+    }
+
+    #[test]
+    fn neutral_clamps_gain_on_a_nearly_black_sample() {
+        // 取到接近黑的点（通道 1..3）时增益会上天，必须夹住而不是把整张图炸白。
+        let img = flat(120, 120, 120);
+        let out = apply(&img, &EditOp::Neutral { r: 1, g: 2, b: 3 });
+        let p = out.get_pixel(0, 0);
+        assert!(p[0] <= 255 && p[2] <= 255, "增益没夹住：{p:?}");
+        assert!(p[0] < 250, "整张图被炸白：{p:?}");
+    }
+
+    #[test]
     fn labels_cover_every_op() {
         // 每个变体都要有中文名，编辑台列表才不会出现空行。
         for op in [
@@ -871,6 +922,7 @@ mod tests {
             EditOp::FilterBw(0.5),
             EditOp::PartialBw { cx: 0.5, cy: 0.5, r: 0.3, feather: 0.1 },
             EditOp::GradientTint { hue: 1.0, amount: 0.5 },
+            EditOp::Neutral { r: 200, g: 160, b: 120 },
         ] {
             assert!(!op_label(&op).is_empty(), "{op:?} 缺中文名");
         }

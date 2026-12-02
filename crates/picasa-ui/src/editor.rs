@@ -130,6 +130,13 @@ pub struct Editor {
     /// A|A 对比：中缝位置（0..1）与开关。
     split: f32,
     comparing: bool,
+    /// 中性色吸管正在等用户在画面上点一下。
+    picking: bool,
+    /// 取样用的当前预览缩图（跟着 `ops` 走，含旋转/裁剪后的构图）。
+    ///
+    /// 点画面取样必须落在**看到的**那张图上：直接在 `src` 上取样，
+    /// 旋转/翻转之后就取到反方向的像素了。
+    pick_img: Option<image::RgbaImage>,
 }
 
 /// 另存副本的参数（`docs/21` §P1：导出可缩放、可加文字水印）。
@@ -171,6 +178,8 @@ impl Editor {
             fx_next: 0,
             split: 0.5,
             comparing: false,
+            picking: false,
+            pick_img: None,
         }
     }
 
@@ -929,6 +938,79 @@ fn draw_panel_content(
             if n == 0 {
                 y += 4.0;
             }
+            // 中性色吸管（`docs/21` P1 微调项）
+            let r = Rect::from_min_size(pos2(x0, y), vec2(w, 44.0));
+            if visible(r) {
+                let resp = ui.interact(r, id.with("ed-pick-btn"), Sense::click());
+                let border = if ed.picking {
+                    theme.selected
+                } else {
+                    theme.hairline
+                };
+                let bg = if ed.picking {
+                    theme.accent_soft
+                } else if resp.hovered() {
+                    theme.cell_hover
+                } else {
+                    theme.chip_bg
+                };
+                let label = if ed.picking {
+                    "点画面上的中性灰…"
+                } else {
+                    "中性色吸管"
+                };
+                let label_color = if ed.picking {
+                    theme.selected
+                } else {
+                    theme.text_primary
+                };
+                rrect(painter, r, theme.radius_btn, bg);
+                rstroke(painter, r, theme.radius_btn, border, 1.0);
+                let icon =
+                    Rect::from_center_size(pos2(r.left() + 18.0, r.center().y), Vec2::splat(15.0));
+                crate::icons::draw_paths(painter, ei::DROPLET, icon, theme.text_secondary, 1.4);
+                txt(
+                    painter,
+                    pos2(r.left() + 32.0, r.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    crate::theme::medium(12.0),
+                    label_color,
+                );
+                match neutral_swatch(ed.stack.ops()) {
+                    Some((color, hex)) => {
+                        let sw = Rect::from_center_size(
+                            pos2(r.right() - 58.0, r.center().y),
+                            Vec2::splat(12.0),
+                        );
+                        rrect(painter, sw, 3.0, color);
+                        txt(
+                            painter,
+                            pos2(r.right() - 14.0, r.center().y),
+                            Align2::RIGHT_CENTER,
+                            hex,
+                            FontId::monospace(10.0),
+                            theme.text_secondary,
+                        );
+                    }
+                    None => txt(
+                        painter,
+                        pos2(r.right() - 14.0, r.center().y),
+                        Align2::RIGHT_CENTER,
+                        "未取样",
+                        FontId::proportional(10.5),
+                        theme.text_disabled,
+                    ),
+                }
+                if resp.clicked() {
+                    ed.picking = !ed.picking;
+                }
+            }
+            if ed.picking {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            y += 44.0 + 6.0;
+
             y += 10.0;
             let note = "拖动滑杆即时生效；数值变蓝表示这一项正在生效，点数值回中。";
             let galley = painter.layout(
@@ -1398,6 +1480,28 @@ fn draw_chips(
 
 // ---------------------------------------------------------------- 画布
 
+/// 编辑台指令栈里那条「中性色」的取样色（色块 + 十六进制），没有就是 `None`。
+fn neutral_swatch(ops: &[EditOp]) -> Option<(Color32, String)> {
+    ops.iter().find_map(|op| match *op {
+        EditOp::Neutral { r, g, b } => Some((
+            Color32::from_rgb(r, g, b),
+            format!("#{r:02X}{g:02X}{b:02X}"),
+        )),
+        _ => None,
+    })
+}
+
+/// 把画布上的一点换算成取样缩图里的像素，越界夹到边缘。
+fn sample_pick(img: &image::RgbaImage, rect: Rect, pos: egui::Pos2) -> [u8; 3] {
+    let (w, h) = img.dimensions();
+    let u = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+    let v = ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+    let x = ((u * w.saturating_sub(1) as f32).round() as u32).min(w.saturating_sub(1));
+    let y = ((v * h.saturating_sub(1) as f32).round() as u32).min(h.saturating_sub(1));
+    let p = img.get_pixel(x, y);
+    [p[0], p[1], p[2]]
+}
+
 fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme, ed: &mut Editor) {
     painter.rect_filled(stage, 0.0, stage_bg(theme));
 
@@ -1405,6 +1509,19 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
     if ed.dirty || ed.tex.is_none() {
         let img = render_preview(&ed.src, ed.stack.ops(), PREVIEW_MAX_EDGE);
         ed.tex_size = vec2(img.width() as f32, img.height() as f32);
+        // 吸管取样用的小图：跟着预览走，所以旋转/翻转后取到的还是画面上那一点。
+        let (pw, ph) = img.dimensions();
+        ed.pick_img = Some(if pw.max(ph) > 360 {
+            let k = 360.0 / pw.max(ph) as f32;
+            image::imageops::resize(
+                &img,
+                ((pw as f32 * k).round() as u32).max(1),
+                ((ph as f32 * k).round() as u32).max(1),
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            img.clone()
+        });
         ed.tex = Some(upload(ui.ctx(), "editor-preview", &img));
         ed.dirty = false;
     }
@@ -1450,6 +1567,23 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+    }
+
+    // 中性色吸管：画布上等一次点击
+    if ed.picking {
+        let hit = ui.interact(img_rect, ui.scope_id().with("ed-pick"), Sense::click());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        rstroke(painter, img_rect, 0.0, hud_accent(), 1.5);
+        if hit.clicked()
+            && let Some(pos) = hit.interact_pointer_pos()
+            && let Some(img) = ed.pick_img.as_ref()
+        {
+            let [r, g, b] = sample_pick(img, img_rect, pos);
+            ed.stack.upsert(EditOp::Neutral { r, g, b });
+            ed.picking = false;
+            ed.sel = None;
+            ed.invalidate();
+        }
     }
 
     if let Some(orig) = ed.orig_tex.as_ref() {
@@ -1552,7 +1686,19 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
         false,
         "ed-zoom",
     );
-    if can_undo && !holding {
+    if ed.picking {
+        hud_pill(
+            ui,
+            painter,
+            pos2(stage.center().x, stage.bottom() - 18.0),
+            Align2::CENTER_BOTTOM,
+            "点一下画面里的中性灰（白墙 / 灰卡 / 水泥地）",
+            theme,
+            None,
+            true,
+            "ed-pick-hint",
+        );
+    } else if can_undo && !holding {
         txt(
             painter,
             pos2(stage.center().x, stage.bottom() - 16.0),
@@ -1976,6 +2122,24 @@ const _: f32 = Metrics::SIDEBAR_DEFAULT_W;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_pick_reads_the_pixel_under_the_cursor() {
+        // 左半红、右半蓝：点在左/右各自取到对应颜色，出界夹到边缘。
+        let mut img = image::RgbaImage::new(100, 100);
+        for (x, _y, p) in img.enumerate_pixels_mut() {
+            *p = if x < 50 {
+                image::Rgba([220, 40, 40, 255])
+            } else {
+                image::Rgba([40, 60, 230, 255])
+            };
+        }
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 100.0));
+        assert_eq!(sample_pick(&img, rect, pos2(20.0, 70.0)), [220, 40, 40]);
+        assert_eq!(sample_pick(&img, rect, pos2(90.0, 70.0)), [40, 60, 230]);
+        assert_eq!(sample_pick(&img, rect, pos2(-50.0, -50.0)), [220, 40, 40]);
+        assert_eq!(sample_pick(&img, rect, pos2(500.0, 500.0)), [40, 60, 230]);
+    }
 
     /// macOS 红绿灯嵌在编辑台顶栏左端（x≈16..68），返回按钮不能压上去。
     ///
