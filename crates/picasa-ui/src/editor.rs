@@ -152,6 +152,8 @@ pub struct Editor {
     pub crop: Option<CropState>,
     /// 拉直态：面板换成一根角度滑杆。
     pub straighten: bool,
+    /// 红眼态：在画布上连点红眼。
+    pub red_eye: bool,
 }
 
 /// 另存副本的参数（`docs/21` §P1：导出可缩放、可加文字水印）。
@@ -197,6 +199,7 @@ impl Editor {
             pick_img: None,
             crop: None,
             straighten: false,
+            red_eye: false,
         }
     }
 
@@ -813,6 +816,10 @@ fn draw_panel_content(
         draw_straighten_controls(ui, painter, content, theme, ed);
         return content.height();
     }
+    if ed.red_eye {
+        draw_red_eye_controls(ui, painter, content, theme, ed);
+        return content.height();
+    }
 
     // 分组头
     let header = |painter: &egui::Painter, y: &mut f32, title: &str, count: &str| {
@@ -981,7 +988,29 @@ fn draw_panel_content(
             }
             y += 34.0 + 14.0;
 
-            let note = "红眼 · 修复 · 文本 在后续接入";
+            header(painter, &mut y, "修复", "1 项");
+            let r = Rect::from_min_size(pos2(x0, y), vec2(w, 34.0));
+            if visible(r)
+                && tile(
+                    ui,
+                    painter,
+                    r,
+                    theme,
+                    Some(ei::EYE),
+                    "红眼",
+                    ed.red_eye,
+                    ("ed-redeye-tile", 0),
+                )
+            {
+                ed.red_eye = true;
+                ed.crop = None;
+                ed.straighten = false;
+                ed.picking = false;
+                ed.sel = None;
+            }
+            y += 34.0 + 16.0;
+
+            let note = "照片修复 · 文本 在后续接入";
             let galley = painter.layout(
                 note.to_owned(),
                 FontId::proportional(10.5),
@@ -1693,6 +1722,30 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
         }
     }
 
+    // 红眼：点一下落一个修正圈（可连点）
+    if ed.red_eye {
+        let hit = ui.interact(img_rect, ui.scope_id().with("ed-redeye"), Sense::click());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        rstroke(painter, img_rect, 0.0, hud_accent(), 1.5);
+        if hit.clicked()
+            && let Some(pos) = hit.interact_pointer_pos()
+        {
+            let n = [(
+                (pos.x - img_rect.left()) / img_rect.width().max(1.0),
+                (pos.y - img_rect.top()) / img_rect.height().max(1.0),
+            )];
+            for (cx, cy) in n {
+                ed.stack.push(EditOp::RedEye {
+                    cx: cx.clamp(0.0, 1.0),
+                    cy: cy.clamp(0.0, 1.0),
+                    r: 0.05,
+                });
+            }
+            ed.sel = None;
+            ed.invalidate();
+        }
+    }
+
     // 剪裁：画布上拖框（在照片之上、原图对比之下）
     if ed.crop.is_some() {
         crop_overlay(ui, painter, img_rect, theme, ed);
@@ -1809,6 +1862,18 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
             None,
             true,
             "ed-crop-hint",
+        );
+    } else if ed.red_eye {
+        hud_pill(
+            ui,
+            painter,
+            pos2(stage.center().x, stage.bottom() - 18.0),
+            Align2::CENTER_BOTTOM,
+            "点一下红眼 · 可连点多处 · 面板「完成」结束",
+            theme,
+            None,
+            true,
+            "ed-redeye-hint",
         );
     } else if ed.straighten {
         hud_pill(
@@ -2212,6 +2277,101 @@ fn draw_straighten_controls(
         ("ed-str-done", 0),
     ) {
         ed.straighten = false;
+    }
+}
+
+/// 红眼面板：连点 + 完成。
+fn draw_red_eye_controls(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    content: Rect,
+    theme: &Theme,
+    ed: &mut Editor,
+) {
+    let x0 = content.left() + 14.0;
+    let w = content.width() - 28.0;
+    let mut y = content.top() + 10.0;
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "红眼",
+        crate::theme::semibold(13.0),
+        theme.text_primary,
+    );
+    y += 26.0;
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "在画面上点一下瞳孔，可以连着点好几处。",
+        FontId::proportional(11.0),
+        theme.text_secondary,
+    );
+    y += 20.0;
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "只改圈里的红色像素，肤色与其他区域不动。",
+        FontId::proportional(10.5),
+        theme.text_disabled,
+    );
+    y += 28.0;
+    let n = ed
+        .stack
+        .ops()
+        .iter()
+        .filter(|op| matches!(op, EditOp::RedEye { .. }))
+        .count();
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        format!("已修 {n} 处"),
+        FontId::proportional(11.0),
+        if n > 0 {
+            theme.accent_ink
+        } else {
+            theme.text_secondary
+        },
+    );
+    y += 26.0;
+    let done = Rect::from_min_size(pos2(x0, y), vec2(w, 32.0));
+    if tile(
+        ui,
+        painter,
+        done,
+        theme,
+        None,
+        "完成",
+        true,
+        ("ed-redeye-done", 0),
+    ) {
+        ed.red_eye = false;
+    }
+    if n > 0 {
+        let undo = Rect::from_min_size(pos2(x0, y + 40.0), vec2(w, 32.0));
+        if tile(
+            ui,
+            painter,
+            undo,
+            theme,
+            None,
+            "撤回最后一处",
+            false,
+            ("ed-redeye-undo", 0),
+        ) {
+            if let Some(i) = ed
+                .stack
+                .ops()
+                .iter()
+                .rposition(|op| matches!(op, EditOp::RedEye { .. }))
+            {
+                ed.stack.remove_at(i);
+                ed.invalidate();
+            }
+        }
     }
 }
 

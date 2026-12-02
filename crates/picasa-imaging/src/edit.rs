@@ -23,6 +23,8 @@ pub enum EditOp {
     Crop { x: f32, y: f32, w: f32, h: f32 },
     /// 拉直：旋转角度（度，正值顺时针），自动放大到四角不留空。
     Straighten(f32),
+    /// 红眼：归一化圆心 + 半径（相对短边），只动圈内的红色像素。
+    RedEye { cx: f32, cy: f32, r: f32 },
     /// 补光 0..=1：抬暗部、不动高光。
     FillLight(f32),
     /// 高光 -1..=1：负值压高光（找回天空细节），正值提亮。
@@ -77,6 +79,7 @@ pub fn op_label(op: &EditOp) -> &'static str {
         EditOp::FlipV => "垂直翻转",
         EditOp::Crop { .. } => "剪裁",
         EditOp::Straighten(_) => "拉直",
+        EditOp::RedEye { .. } => "红眼",
         EditOp::FillLight(_) => "补光",
         EditOp::Highlights(_) => "高光",
         EditOp::Shadows(_) => "阴影",
@@ -460,6 +463,46 @@ fn straighten(img: &RgbaImage, deg: f32) -> RgbaImage {
     out
 }
 
+/// 去掉圈内的红眼。
+///
+/// 判定用「红通道明显高出另外两条」而不是固定色值：闪光灯红眼是
+/// 高饱和的红，肤色也偏红但三通道接近。圈内命中后把红通道压到
+/// 绿蓝的平均值（去饱和而不是涂黑），瞳孔周围的高光还留着。
+fn red_eye(img: &RgbaImage, cx: f32, cy: f32, r: f32) -> RgbaImage {
+    let mut out = img.clone();
+    let (w, h) = img.dimensions();
+    let short = w.min(h) as f32;
+    let radius = (r.clamp(0.002, 0.5) * short).max(1.0);
+    let ccx = cx.clamp(0.0, 1.0) * w as f32;
+    let ccy = cy.clamp(0.0, 1.0) * h as f32;
+    let (x0, x1) = (
+        ((ccx - radius).floor().max(0.0)) as u32,
+        ((ccx + radius).ceil().min(w as f32)) as u32,
+    );
+    let (y0, y1) = (
+        ((ccy - radius).floor().max(0.0)) as u32,
+        ((ccy + radius).ceil().min(h as f32)) as u32,
+    );
+    let r2 = radius * radius;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let dx = x as f32 - ccx;
+            let dy = y as f32 - ccy;
+            if dx * dx + dy * dy > r2 {
+                continue;
+            }
+            let p = out.get_pixel_mut(x, y);
+            let (red, green, blue) = (p[0] as f32, p[1] as f32, p[2] as f32);
+            // 红通道要明显压过另外两条，才当成红眼（肤色 r/g 通常在 1.3 以内）。
+            if red > 50.0 && red > green * 1.6 && red > blue * 1.6 {
+                let fix = ((green + blue) / 2.0).round().clamp(0.0, 255.0) as u8;
+                p[0] = fix;
+            }
+        }
+    }
+    out
+}
+
 /// 双线性取样（坐标夹在画面内，不产生透明边）。
 fn bilinear(img: &RgbaImage, x: f32, y: f32) -> (u8, u8, u8) {
     let (w, h) = img.dimensions();
@@ -735,6 +778,7 @@ pub fn apply(img: &RgbaImage, op: &EditOp) -> RgbaImage {
         EditOp::FlipV => image::imageops::flip_vertical(img),
         EditOp::Crop { x, y, w, h } => crop(img, x, y, w, h),
         EditOp::Straighten(deg) => straighten(img, deg),
+        EditOp::RedEye { cx, cy, r } => red_eye(img, cx, cy, r),
         EditOp::FillLight(t) => fill_light(img, t),
         EditOp::Highlights(t) => highlights(img, t),
         EditOp::Shadows(t) => shadows(img, t),
@@ -1047,6 +1091,30 @@ mod tests {
     }
 
     #[test]
+    fn red_eye_desaturates_only_the_red_disc() {
+        let mut img = RgbaImage::from_pixel(60, 60, Rgba([200, 180, 170, 255]));
+        // 圆心附近的红眼像素
+        for y in 28..32 {
+            for x in 28..32 {
+                img.put_pixel(x, y, Rgba([250, 40, 40, 255]));
+            }
+        }
+        let out = apply(&img, &EditOp::RedEye { cx: 0.5, cy: 0.5, r: 0.15 });
+        // 圈内红眼被去饱和：红通道落到绿蓝均值附近。
+        let p = out.get_pixel(30, 30);
+        assert!(p[0] < 120, "红眼没被压下来：{p:?}");
+        assert!(p[1] > 30 && p[2] > 30, "绿蓝不该被一起抹平：{p:?}");
+        // 圈外的红点不受影响。
+        img.put_pixel(2, 2, Rgba([250, 40, 40, 255]));
+        let out2 = apply(&img, &EditOp::RedEye { cx: 0.5, cy: 0.5, r: 0.15 });
+        let far = out2.get_pixel(2, 2);
+        assert_eq!((far[0], far[1], far[2]), (250, 40, 40), "圈外被误伤");
+        // 皮肤（红但不极端）不该被动。
+        let skin = out.get_pixel(10, 10);
+        assert_eq!((skin[0], skin[1], skin[2]), (200, 180, 170), "肤色被误伤");
+    }
+
+    #[test]
     fn labels_cover_every_op() {
         // 每个变体都要有中文名，编辑台列表才不会出现空行。
         for op in [
@@ -1076,6 +1144,11 @@ mod tests {
             EditOp::Neutral { r: 200, g: 160, b: 120 },
             EditOp::Crop { x: 0.1, y: 0.1, w: 0.8, h: 0.8 },
             EditOp::Straighten(3.0),
+            EditOp::RedEye {
+                cx: 0.5,
+                cy: 0.5,
+                r: 0.03,
+            },
         ] {
             assert!(!op_label(&op).is_empty(), "{op:?} 缺中文名");
         }
