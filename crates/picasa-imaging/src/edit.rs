@@ -13,7 +13,7 @@ use image::{Rgba, RgbaImage};
 use rayon::prelude::*;
 
 /// 一次编辑动作。全部作用在「当前结果」上，顺序敏感。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EditOp {
     /// 旋转 90°（`cw = true` 顺时针）。
     Rotate90 { cw: bool },
@@ -25,6 +25,18 @@ pub enum EditOp {
     Straighten(f32),
     /// 红眼：归一化圆心 + 半径（相对短边），只动圈内的红色像素。
     RedEye { cx: f32, cy: f32, r: f32 },
+    /// 文本：只存参数，**不存位图**。
+    ///
+    /// 字是「矢量 → 位图」的产物：这里存字号（相对短边的比例）与居中点，
+    /// 由 UI 层在预览与导出各自的真实分辨率上重新光栅化，放大导出才不会糊。
+    /// `apply` 对它只做透传，真正的绘制在 `picasa-ui::editor::stamp_text_ops`。
+    Text {
+        x: f32,
+        y: f32,
+        size: f32,
+        text: String,
+        color: [u8; 3],
+    },
     /// 补光 0..=1：抬暗部、不动高光。
     FillLight(f32),
     /// 高光 -1..=1：负值压高光（找回天空细节），正值提亮。
@@ -80,6 +92,7 @@ pub fn op_label(op: &EditOp) -> &'static str {
         EditOp::Crop { .. } => "剪裁",
         EditOp::Straighten(_) => "拉直",
         EditOp::RedEye { .. } => "红眼",
+        EditOp::Text { .. } => "文本",
         EditOp::FillLight(_) => "补光",
         EditOp::Highlights(_) => "高光",
         EditOp::Shadows(_) => "阴影",
@@ -144,13 +157,13 @@ impl EditStack {
 
     pub fn undo(&mut self) -> Option<EditOp> {
         let op = self.ops.pop()?;
-        self.redo.push(op);
+        self.redo.push(op.clone());
         Some(op)
     }
 
     pub fn redo(&mut self) -> Option<EditOp> {
         let op = self.redo.pop()?;
-        self.ops.push(op);
+        self.ops.push(op.clone());
         Some(op)
     }
 
@@ -779,6 +792,8 @@ pub fn apply(img: &RgbaImage, op: &EditOp) -> RgbaImage {
         EditOp::Crop { x, y, w, h } => crop(img, x, y, w, h),
         EditOp::Straighten(deg) => straighten(img, deg),
         EditOp::RedEye { cx, cy, r } => red_eye(img, cx, cy, r),
+        // 文本由 UI 层按目标分辨率光栅化，这里只透传（见 `EditOp::Text` 的文档）。
+        EditOp::Text { .. } => img.clone(),
         EditOp::FillLight(t) => fill_light(img, t),
         EditOp::Highlights(t) => highlights(img, t),
         EditOp::Shadows(t) => shadows(img, t),
@@ -1148,6 +1163,13 @@ mod tests {
                 cx: 0.5,
                 cy: 0.5,
                 r: 0.03,
+            },
+            EditOp::Text {
+                x: 0.5,
+                y: 0.5,
+                size: 0.06,
+                text: "hello".into(),
+                color: [255, 255, 255],
             },
         ] {
             assert!(!op_label(&op).is_empty(), "{op:?} 缺中文名");

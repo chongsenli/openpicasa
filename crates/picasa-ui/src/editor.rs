@@ -102,6 +102,29 @@ pub struct FilmPhoto {
     pub selected: bool,
 }
 
+/// 文本草稿：还没落到指令栈里的一段文字。
+#[derive(Clone, Debug)]
+pub struct TextDraft {
+    pub text: String,
+    /// 居中点，归一化（0..1）。
+    pub pos: egui::Pos2,
+    /// 字号，相对短边的比例。
+    pub size: f32,
+}
+
+impl TextDraft {
+    /// 落成一条指令：两端空白去掉，位置与字号夹进合法区间。
+    pub fn to_op(&self) -> EditOp {
+        EditOp::Text {
+            x: self.pos.x.clamp(0.0, 1.0),
+            y: self.pos.y.clamp(0.0, 1.0),
+            size: self.size.clamp(0.02, 0.20),
+            text: self.text.trim().to_string(),
+            color: [255, 255, 255],
+        }
+    }
+}
+
 /// 剪裁态：画布上拖框。
 #[derive(Clone, Copy, Debug)]
 pub struct CropState {
@@ -154,6 +177,8 @@ pub struct Editor {
     pub straighten: bool,
     /// 红眼态：在画布上连点红眼。
     pub red_eye: bool,
+    /// 文本态：面板换成输入框 + 字号，画布点一下定位置。
+    pub text: Option<TextDraft>,
 }
 
 /// 另存副本的参数（`docs/21` §P1：导出可缩放、可加文字水印）。
@@ -200,6 +225,7 @@ impl Editor {
             crop: None,
             straighten: false,
             red_eye: false,
+            text: None,
         }
     }
 
@@ -680,7 +706,7 @@ fn draw_topbar(
 // ---------------------------------------------------------------- 左栏
 
 fn draw_left_panel(
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     painter: &egui::Painter,
     left: Rect,
     theme: &Theme,
@@ -794,7 +820,7 @@ fn draw_left_panel(
 
 /// 画当前页的内容，返回内容总高（含滚动偏移前的自然高度）。
 fn draw_panel_content(
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     painter: &egui::Painter,
     content: Rect,
     theme: &Theme,
@@ -818,6 +844,10 @@ fn draw_panel_content(
     }
     if ed.red_eye {
         draw_red_eye_controls(ui, painter, content, theme, ed);
+        return content.height();
+    }
+    if ed.text.is_some() {
+        draw_text_controls(ui, painter, content, theme, ed);
         return content.height();
     }
 
@@ -988,7 +1018,7 @@ fn draw_panel_content(
             }
             y += 34.0 + 14.0;
 
-            header(painter, &mut y, "修复", "1 项");
+            header(painter, &mut y, "修复", "2 项");
             let r = Rect::from_min_size(pos2(x0, y), vec2(w, 34.0));
             if visible(r)
                 && tile(
@@ -1006,11 +1036,38 @@ fn draw_panel_content(
                 ed.crop = None;
                 ed.straighten = false;
                 ed.picking = false;
+                ed.text = None;
+                ed.sel = None;
+            }
+            y += 34.0 + 8.0;
+
+            let r = Rect::from_min_size(pos2(x0, y), vec2(w, 34.0));
+            if visible(r)
+                && tile(
+                    ui,
+                    painter,
+                    r,
+                    theme,
+                    Some(ei::TYPE),
+                    "文本",
+                    ed.text.is_some(),
+                    ("ed-text-tile", 0),
+                )
+            {
+                ed.text = Some(TextDraft {
+                    text: String::new(),
+                    pos: pos2(0.5, 0.5),
+                    size: 0.06,
+                });
+                ed.crop = None;
+                ed.straighten = false;
+                ed.red_eye = false;
+                ed.picking = false;
                 ed.sel = None;
             }
             y += 34.0 + 16.0;
 
-            let note = "照片修复 · 文本 在后续接入";
+            let note = "照片修复 · 在后续接入（文本已可用）";
             let galley = painter.layout(
                 note.to_owned(),
                 FontId::proportional(10.5),
@@ -1176,7 +1233,7 @@ fn draw_panel_content(
                 }
             }
             if let Some(i) = toggle {
-                let op = EFFECTS[i];
+                let op = EFFECTS[i].clone();
                 match ed.stack.index_of_kind(&op) {
                     Some(idx) => {
                         ed.stack.remove_at(idx);
@@ -1233,7 +1290,7 @@ fn ensure_fx_thumbnails(ctx: &egui::Context, ed: &mut Editor) {
     let mut budget = 2;
     while ed.fx_next < EFFECTS.len() && budget > 0 {
         let i = ed.fx_next;
-        let img = render_preview(&ed.src, &[EFFECTS[i]], 220);
+        let img = render_preview(&ed.src, std::slice::from_ref(&EFFECTS[i]), 220);
         let thumb = rounded_thumb(&img, 220, 14.0);
         ed.fx_size[i] = vec2(thumb.width() as f32, thumb.height() as f32);
         ed.fx_tex[i] = Some(upload(ctx, format!("ed-fx-{i}"), &thumb));
@@ -1638,12 +1695,102 @@ fn sample_pick(img: &image::RgbaImage, rect: Rect, pos: egui::Pos2) -> [u8; 3] {
     [p[0], p[1], p[2]]
 }
 
+/// 按**目标分辨率**把文本指令烘到图上（预览与导出各烘一次）。
+///
+/// 字不随指令栈走位图：`EditOp::Text` 只存字号比例与居中点，所以导出 5000 px
+/// 的图时，字是按 5000 px 的字号重新光栅化的，不是把预览的小字放大。
+fn stamp_text_ops(ctx: &egui::Context, img: &mut image::RgbaImage, ops: &[EditOp]) {
+    for op in ops {
+        let EditOp::Text {
+            x,
+            y,
+            size,
+            text,
+            color,
+        } = op
+        else {
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let (iw, ih) = img.dimensions();
+        if iw == 0 || ih == 0 {
+            continue;
+        }
+        let short = iw.min(ih) as f32;
+        let px = (size.clamp(0.004, 0.6) * short).max(6.0);
+        let wm = rasterize_text(ctx, text, px);
+        if wm.is_empty() {
+            continue;
+        }
+        let cx = (x.clamp(0.0, 1.0) * iw as f32).round() as i32;
+        let cy = (y.clamp(0.0, 1.0) * ih as f32).round() as i32;
+        let x0 = cx - wm.width as i32 / 2;
+        let y0 = cy - wm.height as i32 / 2;
+        for yy in 0..wm.height {
+            for xx in 0..wm.width {
+                let a = wm.alpha[yy * wm.width + xx];
+                if a == 0 {
+                    continue;
+                }
+                let tx = x0 + xx as i32;
+                let ty = y0 + yy as i32;
+                if tx < 0 || ty < 0 || tx >= iw as i32 || ty >= ih as i32 {
+                    continue;
+                }
+                // 先压一层淡阴影（右下 1 px、35% 黑）：白字压在亮墙上也读得出。
+                let sx = tx + 1;
+                let sy = ty + 1;
+                if sx < iw as i32 && sy < ih as i32 {
+                    let sp = img.get_pixel_mut(sx as u32, sy as u32);
+                    let inv = 255 - (u32::from(a) * 90 / 255) as u32;
+                    for c in 0..3 {
+                        sp[c] = ((u32::from(sp[c]) * inv) / 255) as u8;
+                    }
+                }
+                let p = img.get_pixel_mut(tx as u32, ty as u32);
+                let inv = 255 - u32::from(a);
+                for c in 0..3 {
+                    p[c] =
+                        ((u32::from(p[c]) * inv + u32::from(color[c]) * u32::from(a)) / 255) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// 预览用的合成：指令栈 + 按目标边长缩放 + 文本按最终尺寸重烘。
+fn render_with_text(
+    ctx: &egui::Context,
+    src: &image::RgbaImage,
+    ops: &[EditOp],
+    max_edge: u32,
+) -> image::RgbaImage {
+    let mut img = apply_all(src, ops);
+    if max_edge > 0 {
+        let (w, h) = img.dimensions();
+        let long = w.max(h);
+        if long > max_edge {
+            let k = max_edge as f32 / long as f32;
+            img = image::imageops::resize(
+                &img,
+                ((w as f32 * k).round() as u32).max(1),
+                ((h as f32 * k).round() as u32).max(1),
+                image::imageops::FilterType::Triangle,
+            );
+        }
+    }
+    stamp_text_ops(ctx, &mut img, ops);
+    img
+}
+
 fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme, ed: &mut Editor) {
     painter.rect_filled(stage, 0.0, stage_bg(theme));
 
     // 预览纹理
     if ed.dirty || ed.tex.is_none() {
-        let img = render_preview(&ed.src, ed.stack.ops(), PREVIEW_MAX_EDGE);
+        let img = render_with_text(ui.ctx(), &ed.src, ed.stack.ops(), PREVIEW_MAX_EDGE);
         ed.tex_size = vec2(img.width() as f32, img.height() as f32);
         // 吸管取样用的小图：跟着预览走，所以旋转/翻转后取到的还是画面上那一点。
         let (pw, ph) = img.dimensions();
@@ -1743,6 +1890,55 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
             }
             ed.sel = None;
             ed.invalidate();
+        }
+    }
+
+    // 文本：点一下把居中点挪过去，草稿就地画出来
+    if ed.text.is_some() {
+        let hit = ui.interact(img_rect, ui.scope_id().with("ed-text-pos"), Sense::click());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        rstroke(painter, img_rect, 0.0, hud_accent(), 1.5);
+        if hit.clicked()
+            && let Some(pos) = hit.interact_pointer_pos()
+        {
+            let u = ((pos.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.0, 1.0);
+            let v = ((pos.y - img_rect.top()) / img_rect.height().max(1.0)).clamp(0.0, 1.0);
+            if let Some(t) = ed.text.as_mut() {
+                t.pos = pos2(u, v);
+            }
+        }
+        if let Some(t) = ed.text.as_ref() {
+            if !t.text.trim().is_empty() {
+                let px = (t.size * img_rect.width().min(img_rect.height())).max(8.0);
+                let at = pos2(
+                    img_rect.left() + t.pos.x * img_rect.width(),
+                    img_rect.top() + t.pos.y * img_rect.height(),
+                );
+                painter.text(
+                    at + vec2(1.0, 1.0),
+                    Align2::CENTER_CENTER,
+                    &t.text,
+                    FontId::proportional(px),
+                    Color32::from_black_alpha(110),
+                );
+                painter.text(
+                    at,
+                    Align2::CENTER_CENTER,
+                    &t.text,
+                    FontId::proportional(px),
+                    Color32::WHITE,
+                );
+                // 十字准星（中心点）
+                let c = hud_accent();
+                painter.line_segment(
+                    [at - vec2(6.0, 0.0), at + vec2(6.0, 0.0)],
+                    Stroke::new(1.0, c),
+                );
+                painter.line_segment(
+                    [at - vec2(0.0, 6.0), at + vec2(0.0, 6.0)],
+                    Stroke::new(1.0, c),
+                );
+            }
         }
     }
 
@@ -1886,6 +2082,23 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
             None,
             false,
             "ed-str-hint",
+        );
+    } else if let Some(t) = ed.text.as_ref() {
+        let hint = if t.text.trim().is_empty() {
+            "在面板里输入文字 · 点画面定位置"
+        } else {
+            "点画面定位置 · 面板「应用」落下这段文字"
+        };
+        hud_pill(
+            ui,
+            painter,
+            pos2(stage.center().x, stage.bottom() - 18.0),
+            Align2::CENTER_BOTTOM,
+            hint,
+            theme,
+            None,
+            true,
+            "ed-text-hint",
         );
     } else if ed.picking {
         hud_pill(
@@ -2280,6 +2493,149 @@ fn draw_straighten_controls(
     }
 }
 
+/// 文本面板：输入框 + 字号 + 位置提示 + 取消 / 应用。
+fn draw_text_controls(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    content: Rect,
+    theme: &Theme,
+    ed: &mut Editor,
+) {
+    let x0 = content.left() + 14.0;
+    let w = content.width() - 28.0;
+    let mut y = content.top() + 10.0;
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "文本",
+        crate::theme::semibold(13.0),
+        theme.text_primary,
+    );
+    txt(
+        painter,
+        pos2(x0 + w, y),
+        Align2::RIGHT_TOP,
+        "点画面定位置",
+        FontId::proportional(10.0),
+        theme.text_disabled,
+    );
+    y += 26.0;
+
+    let Some(mut draft) = ed.text.clone() else {
+        return;
+    };
+    let input = Rect::from_min_size(pos2(x0, y), vec2(w, 32.0));
+    ui.put(
+        input,
+        egui::TextEdit::singleline(&mut draft.text)
+            .id(ui.scope_id().with("ed-text-input"))
+            .hint_text("要写在照片上的字")
+            .font(FontId::proportional(12.5))
+            .background_color(theme.menu_bg),
+    );
+    y += 40.0;
+
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "字号",
+        crate::theme::semibold(10.5),
+        theme.sidebar_section_text,
+    );
+    let pct = draft.size * 100.0;
+    txt(
+        painter,
+        pos2(x0 + w, y),
+        Align2::RIGHT_TOP,
+        format!("{pct:.1}% 短边"),
+        FontId::proportional(10.5),
+        theme.text_secondary,
+    );
+    y += 20.0;
+    let slider = Rect::from_min_size(pos2(x0, y), vec2(w, 26.0));
+    let mut pct = pct;
+    let resp = ui.put(
+        slider,
+        egui::Slider::new(&mut pct, 2.0..=20.0).show_value(false),
+    );
+    if resp.changed() {
+        draft.size = pct / 100.0;
+    }
+    y += 38.0;
+
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        format!(
+            "位置 {:.0}% , {:.0}%",
+            draft.pos.x * 100.0,
+            draft.pos.y * 100.0
+        ),
+        FontId::proportional(11.0),
+        theme.text_secondary,
+    );
+    y += 24.0;
+
+    let bw = (w - 8.0) / 2.0;
+    let cancel = Rect::from_min_size(pos2(x0, y), vec2(bw, 32.0));
+    let apply = Rect::from_min_size(pos2(x0 + bw + 8.0, y), vec2(bw, 32.0));
+    if tile(
+        ui,
+        painter,
+        cancel,
+        theme,
+        None,
+        "取消",
+        false,
+        ("ed-text-cancel", 0),
+    ) {
+        ed.text = None;
+        return;
+    }
+    let can = !draft.text.trim().is_empty();
+    let resp = ui.interact(apply, ui.scope_id().with("ed-text-apply"), Sense::click());
+    let bg = if !can {
+        theme.chip_bg
+    } else if resp.hovered() {
+        theme.accent_ink
+    } else {
+        theme.selected
+    };
+    rrect(painter, apply, 9.0, bg);
+    txt(
+        painter,
+        apply.center(),
+        Align2::CENTER_CENTER,
+        "应用",
+        crate::theme::semibold(12.0),
+        if can {
+            Color32::WHITE
+        } else {
+            theme.text_disabled
+        },
+    );
+    if can && resp.clicked() {
+        ed.stack.push(draft.to_op());
+        ed.sel = None;
+        ed.text = None;
+        ed.invalidate();
+        return;
+    }
+    ed.text = Some(draft);
+
+    txt(
+        painter,
+        pos2(x0, apply.bottom() + 12.0),
+        Align2::LEFT_TOP,
+        "文字只存参数；导出时按导出分辨率重新排版，放大不会糊。",
+        FontId::proportional(10.5),
+        theme.text_disabled,
+    );
+}
+
 /// 红眼面板：连点 + 完成。
 fn draw_red_eye_controls(
     ui: &egui::Ui,
@@ -2577,6 +2933,7 @@ pub fn batch_one(
     ops: &[EditOp],
     dir: &std::path::Path,
     params: &SaveParams,
+    ctx: Option<&egui::Context>,
 ) -> Result<std::path::PathBuf, String> {
     let img = picasa_imaging::decode_oriented(src_path).map_err(|e| format!("解不开：{e}"))?;
     let stem = src_path
@@ -2604,7 +2961,7 @@ pub fn batch_one(
             return Err("同名文件太多".into());
         }
     }
-    save_result(&img, ops, &path, params, None)?;
+    save_result(&img, ops, &path, params, None, ctx)?;
     Ok(path)
 }
 
@@ -2626,6 +2983,10 @@ impl Watermark {
 }
 
 /// 用当前 egui 上下文的字体把文字光栅化成 alpha 位图。
+///
+/// `px` 是**位图像素**里的字号（不是界面点）：egui 的字体图集按
+/// `pixels_per_point` 光栅化（Retina 是 2×），所以字号先除回点、
+/// 画布再乘回去，得到的位图才与 `px` 一致——否则字会被放成 2 倍并被裁掉。
 pub fn rasterize_text(ctx: &egui::Context, text: &str, px: f32) -> Watermark {
     if text.trim().is_empty() {
         return Watermark {
@@ -2634,28 +2995,31 @@ pub fn rasterize_text(ctx: &egui::Context, text: &str, px: f32) -> Watermark {
             alpha: Vec::new(),
         };
     }
+    let ppp = ctx.pixels_per_point().max(0.1);
+    let size_pt = (px / ppp).max(1.0);
     let galley = ctx.fonts_mut(|f| {
         f.layout_no_wrap(
             text.to_owned(),
-            FontId::new(px, egui::FontFamily::Proportional),
+            FontId::new(size_pt, egui::FontFamily::Proportional),
             Color32::WHITE,
         )
     });
     let size = galley.size();
-    let w = (size.x.ceil() as usize).max(1);
-    let h = (size.y.ceil() as usize).max(1);
+    let w = ((size.x * ppp).ceil() as usize).max(1);
+    let h = ((size.y * ppp).ceil() as usize).max(1);
     let mut alpha = vec![0u8; w * h];
     let atlas = ctx.fonts(|f| f.image());
     let aw = atlas.size[0];
     for row in &galley.rows {
         for g in &row.glyphs {
+            // uv_rect：`offset` 是点、`min/max` 是图集里的**像素**。
             let uw = g.uv_rect.max[0].saturating_sub(g.uv_rect.min[0]) as usize;
             let uh = g.uv_rect.max[1].saturating_sub(g.uv_rect.min[1]) as usize;
             if uw == 0 || uh == 0 {
                 continue;
             }
-            let ox = (g.pos.x + g.uv_rect.offset.x).round() as isize;
-            let oy = (g.pos.y + g.uv_rect.offset.y).round() as isize;
+            let ox = ((g.pos.x + g.uv_rect.offset.x) * ppp).round() as isize;
+            let oy = ((g.pos.y + g.uv_rect.offset.y) * ppp).round() as isize;
             for yy in 0..uh {
                 let ty = oy + yy as isize;
                 if ty < 0 || ty as usize >= h {
@@ -2671,8 +3035,7 @@ pub fn rasterize_text(ctx: &egui::Context, text: &str, px: f32) -> Watermark {
                     if sx >= aw || sy >= atlas.size[1] {
                         continue;
                     }
-                    let px_i = atlas.pixels[sy * aw + sx];
-                    let a = px_i.a();
+                    let a = atlas.pixels[sy * aw + sx].a();
                     let idx = ty as usize * w + tx as usize;
                     alpha[idx] = alpha[idx].max(a);
                 }
@@ -2726,6 +3089,7 @@ pub fn save_result(
     path: &std::path::Path,
     params: &SaveParams,
     watermark: Option<&Watermark>,
+    ctx: Option<&egui::Context>,
 ) -> Result<(), String> {
     let mut img = apply_all(src, ops);
     // 缩放（`docs/21` §P1：导出可缩放）：只缩不放。
@@ -2738,6 +3102,10 @@ pub fn save_result(
             let nh = ((h as f32 * s).round() as u32).max(1);
             img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Lanczos3);
         }
+    }
+    // 文本在**缩放之后**烘：字按导出分辨率重新光栅化，缩过的小图不会被拉糊。
+    if let Some(ctx) = ctx {
+        stamp_text_ops(ctx, &mut img, ops);
     }
     if let Some(wm) = watermark {
         stamp_watermark(&mut img, wm);
@@ -2804,6 +3172,81 @@ mod tests {
     }
 
     #[test]
+    fn rasterized_text_is_sized_in_pixels_not_points() {
+        // Retina 下字体图集按 2× 光栅化：位图宽度必须只由 `px` 决定，
+        // 不随 pixels_per_point 变，否则文字会被放大成两倍再被裁掉。
+        let ctx = egui::Context::default();
+        let warm = |ctx: &egui::Context| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    ui.label("warm");
+                });
+            });
+            // 测试里没有渲染后端，纹理增量得自己清掉（否则 drop 时 panic）。
+            out.textures_delta.clear();
+        };
+        warm(&ctx);
+        let a = rasterize_text(&ctx, "2026", 40.0);
+        assert!(
+            a.width > 20 && a.height > 10,
+            "字号 40 的位图太小：{a:?}",
+            a = (a.width, a.height)
+        );
+        assert!(!a.is_empty());
+        ctx.set_pixels_per_point(2.0);
+        warm(&ctx);
+        let b = rasterize_text(&ctx, "2026", 40.0);
+        let ratio = b.width as f32 / a.width as f32;
+        assert!(
+            (ratio - 1.0).abs() < 0.2,
+            "位图宽度不该随 pixels_per_point 变：{} vs {}",
+            a.width,
+            b.width
+        );
+    }
+
+    #[test]
+    fn text_draft_becomes_an_op_with_clamped_geometry() {
+        let draft = TextDraft {
+            text: "  你好  ".into(),
+            pos: pos2(1.4, -0.2),
+            size: 0.9,
+        };
+        match draft.to_op() {
+            EditOp::Text {
+                x,
+                y,
+                size,
+                text,
+                color,
+            } => {
+                assert!((x - 1.0).abs() < 1e-6 && (y - 0.0).abs() < 1e-6);
+                assert!((size - 0.20).abs() < 1e-6);
+                assert_eq!(text, "你好");
+                assert_eq!(color, [255, 255, 255]);
+            }
+            other => panic!("不是文本指令：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn text_op_is_passed_through_by_the_pipeline() {
+        // 指令执行阶段不碰像素：文本由 UI 层按目标分辨率烘。
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255]));
+        let out = picasa_imaging::edit::apply_all(
+            &img,
+            &[EditOp::Text {
+                x: 0.5,
+                y: 0.5,
+                size: 0.06,
+                text: "hi".into(),
+                color: [255, 255, 255],
+            }],
+        );
+        assert_eq!(out.get_pixel(4, 4), img.get_pixel(4, 4));
+    }
+
+    #[test]
     fn apply_crop_pushes_a_crop_op_and_clears_the_mode() {
         let img = image::RgbaImage::from_pixel(40, 30, image::Rgba([10, 20, 30, 255]));
         let mut ed = Editor::new(1, "a.jpg".into(), img);
@@ -2816,7 +3259,7 @@ mod tests {
         assert!(ed.crop.is_none(), "应用后应退出剪裁态");
         let ops = ed.stack.ops();
         assert_eq!(ops.len(), 1);
-        match ops[0] {
+        match &ops[0] {
             EditOp::Crop { x, y, w, h } => {
                 assert!((x - 0.25).abs() < 1e-5 && (w - 0.5).abs() < 1e-5);
                 assert!(y.abs() < 1e-5 && (h - 1.0).abs() < 1e-5);
@@ -2906,7 +3349,7 @@ mod tests {
             max_edge: 200,
             watermark: String::new(),
         };
-        save_result(&img, &[], &path, &params, None).unwrap();
+        save_result(&img, &[], &path, &params, None, None).unwrap();
         let out = image::open(&path).unwrap().to_rgba8();
         assert_eq!(out.dimensions(), (200, 100));
 
@@ -2915,7 +3358,7 @@ mod tests {
             max_edge: 4096,
             watermark: String::new(),
         };
-        save_result(&img, &[], &path2, &params2, None).unwrap();
+        save_result(&img, &[], &path2, &params2, None, None).unwrap();
         let out2 = image::open(&path2).unwrap().to_rgba8();
         assert_eq!(out2.dimensions(), (400, 200));
     }

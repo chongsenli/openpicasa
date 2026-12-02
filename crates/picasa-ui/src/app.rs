@@ -2937,10 +2937,11 @@ impl OpenPicasaApp {
             let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
             let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
             let close = if let Some(ed) = self.editor.as_mut() {
-                if esc && (ed.crop.is_some() || ed.straighten || ed.red_eye) {
+                if esc && (ed.crop.is_some() || ed.straighten || ed.red_eye || ed.text.is_some()) {
                     ed.crop = None;
                     ed.straighten = false;
                     ed.red_eye = false;
+                    ed.text = None;
                     false
                 } else if enter && ed.crop.is_some() {
                     ed.apply_crop();
@@ -4431,7 +4432,14 @@ impl OpenPicasaApp {
                 }
                 None => return,
             };
-            match crate::editor::save_result(&src, &ops, &path, &params, wm.as_ref()) {
+            match crate::editor::save_result(
+                &src,
+                &ops,
+                &path,
+                &params,
+                wm.as_ref(),
+                Some(ui.ctx()),
+            ) {
                 Ok(()) => {
                     let name = path
                         .file_name()
@@ -4459,7 +4467,7 @@ impl OpenPicasaApp {
             let mut ok = 0usize;
             let mut err: Option<String> = None;
             for p in &paths {
-                match crate::editor::batch_one(p, &ops, &dir, &params) {
+                match crate::editor::batch_one(p, &ops, &dir, &params, Some(ui.ctx())) {
                     Ok(_) => ok += 1,
                     Err(e) => {
                         err = Some(format!("{}：{e}", p.display()));
