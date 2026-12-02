@@ -3768,6 +3768,46 @@ mod tests {
     }
 
     #[test]
+    fn tags_and_stars_survive_a_drop_and_rescan_during_an_import() {
+        // S18 OP-11：导入进行中允许打标。用户在图还在一张张入库时打了标签、点了星，
+        // 之后这批照片被 stale 清理又重扫回来（换 name_key 之外的 id），标记必须还在。
+        let (db, fid) = db_with_folder();
+        db.apply_scan(
+            fid,
+            "/tmp/a",
+            &[mk("a.jpg", 1, 1, None), mk("b.jpg", 1, 1, None)],
+            0,
+        )
+        .unwrap();
+        let first = db.photos(Some(&[fid]), SortSpec::default(), 10).unwrap();
+        let a_id = first.iter().find(|p| p.name == "a.jpg").unwrap().id;
+        db.add_tag(&[a_id], "导入中打的标").unwrap();
+        db.set_starred(&[a_id], true).unwrap();
+
+        // 导入收尾时 a.jpg 短暂不在这一批里 → stale 清理把它连行删掉
+        db.apply_scan(fid, "/tmp/a", &[mk("b.jpg", 1, 1, None)], 0)
+            .unwrap();
+        assert_eq!(db.photos(Some(&[fid]), SortSpec::default(), 10).unwrap().len(), 1);
+
+        // 再扫回来 → 新 id，但标记按身份挂回来
+        db.apply_scan(
+            fid,
+            "/tmp/a",
+            &[mk("a.jpg", 1, 1, None), mk("b.jpg", 1, 1, None)],
+            0,
+        )
+        .unwrap();
+        let again = db.photos(Some(&[fid]), SortSpec::default(), 10).unwrap();
+        let a2 = again.iter().find(|p| p.name == "a.jpg").unwrap();
+        assert_ne!(a2.id, a_id, "重扫应当是新行（id 变了才算真的验证了身份恢复）");
+        assert!(a2.starred, "星级没挂回来");
+        assert!(
+            db.tags_of(a2.id).unwrap().iter().any(|t| t == "导入中打的标"),
+            "标签没挂回来"
+        );
+    }
+
+    #[test]
     fn search_hits_name_and_folder() {
         let (db, fid) = db_with_folder();
         db.apply_scan(

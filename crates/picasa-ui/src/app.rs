@@ -6803,13 +6803,52 @@ impl OpenPicasaApp {
             egui::Stroke::new(1.0, theme.hairline),
             egui::StrokeKind::Inside,
         );
+        let label_txt = crate::grid::ellipsize(&label, 40);
+        let label_w = p
+            .layout_no_wrap(
+                label_txt.clone(),
+                egui::FontId::proportional(11.0),
+                theme.text_primary,
+            )
+            .size()
+            .x;
         p.text(
             egui::pos2(pill.left() + 10.0, pill.top() + 7.0),
             egui::Align2::LEFT_TOP,
-            crate::grid::ellipsize(&label, 40),
+            label_txt,
             egui::FontId::proportional(11.0),
             theme.text_primary,
         );
+        // OP-11（2026-12-02 裁决）：导入进行中**就允许打标**，别让人以为要等索引跑完。
+        // 这里只做一个安静的标记，不弹提示、不抢焦点。
+        let chip = "可打标";
+        let chip_font = egui::FontId::proportional(10.5);
+        let chip_w = p
+            .layout_no_wrap(chip.to_string(), chip_font.clone(), theme.accent_ink)
+            .size()
+            .x
+            + 12.0;
+        let chip_x = pill.left() + 10.0 + label_w + 8.0;
+        if chip_x + chip_w < pill.right() - 46.0 {
+            let cr = egui::Rect::from_min_size(
+                egui::pos2(chip_x, pill.top() + 6.0),
+                egui::vec2(chip_w, 16.0),
+            );
+            p.rect_filled(cr, 8.0, theme.accent_soft);
+            p.text(
+                cr.center(),
+                egui::Align2::CENTER_CENTER,
+                chip,
+                chip_font,
+                theme.accent_ink,
+            );
+        }
+        ui.interact(
+            pill,
+            ui.scope_id().with("s18-ingest-pill"),
+            egui::Sense::hover(),
+        )
+        .on_hover_text("导入进行中：已入库的照片可以浏览、打标签、评分；原文件不受影响");
         // 进度条：总张数未知时画成不定式的浅色轨道（不假装知道百分比）。
         let track = egui::Rect::from_min_size(
             egui::pos2(pill.left() + 10.0, pill.bottom() - 11.0),
