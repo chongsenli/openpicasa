@@ -25,6 +25,11 @@ pub enum EditOp {
     Straighten(f32),
     /// 红眼：归一化圆心 + 半径（相对短边），只动圈内的红色像素。
     RedEye { cx: f32, cy: f32, r: f32 },
+    /// 照片修复（去瑕疵）：归一化圆心 + 半径（相对短边）。
+    ///
+    /// 只存「修哪里」，不存像素：执行时到附近找最像的一块盖上去，
+    /// 所以导出全尺寸时会按全尺寸的细节重新修，不是把预览的小补丁放大。
+    Patch { cx: f32, cy: f32, r: f32 },
     /// 文本：只存参数，**不存位图**。
     ///
     /// 字是「矢量 → 位图」的产物：这里存字号（相对短边的比例）与居中点，
@@ -93,6 +98,7 @@ pub fn op_label(op: &EditOp) -> &'static str {
         EditOp::Straighten(_) => "拉直",
         EditOp::RedEye { .. } => "红眼",
         EditOp::Text { .. } => "文本",
+        EditOp::Patch { .. } => "修复",
         EditOp::FillLight(_) => "补光",
         EditOp::Highlights(_) => "高光",
         EditOp::Shadows(_) => "阴影",
@@ -198,6 +204,11 @@ impl EditStack {
     /// 编辑台的「特效瓦片」用它回显「已应用」并做再次点击撤销。
     pub fn index_of_kind(&self, op: &EditOp) -> Option<usize> {
         self.ops.iter().position(|x| Self::same_kind(x, op))
+    }
+
+    /// 栈里**最后**一条同类指令的位置（红眼/修复的「撤回最后一处」）。
+    pub fn last_index_of_kind(&self, op: &EditOp) -> Option<usize> {
+        self.ops.iter().rposition(|x| Self::same_kind(x, op))
     }
 
     /// 摘掉栈里第 `i` 条指令（编辑台「已应用」芯片的 ×）。
@@ -473,6 +484,135 @@ fn straighten(img: &RgbaImage, deg: f32) -> RgbaImage {
         let (r, g, b) = bilinear(img, sx, sy);
         px.copy_from_slice(&[r, g, b, 255]);
     });
+    out
+}
+
+/// 照片修复（去瑕疵）：用附近最像的一块盖住圆盘。
+///
+/// 简化版 patch match：沿 8 个方向 × 3 个距离取候选块，用圆盘外一圈
+/// （`r..1.35r`）的色差打分，挑最像的一块整块盖上去，边缘按距离羽化。
+/// 候选全都不合法（贴在画面边角、四周没地方取样）时退回环形均值填充。
+fn patch(img: &RgbaImage, cx: f32, cy: f32, r: f32) -> RgbaImage {
+    let mut out = img.clone();
+    let (w, h) = img.dimensions();
+    if w < 8 || h < 8 {
+        return out;
+    }
+    let short = w.min(h) as f32;
+    let radius = (r.clamp(0.004, 0.25) * short).max(2.0);
+    let px = cx.clamp(0.0, 1.0) * w as f32;
+    let py = cy.clamp(0.0, 1.0) * h as f32;
+    let ring1 = radius * 1.35;
+
+    let mut best: Option<(f32, f32, f32)> = None;
+    for step in 0..8 {
+        let ang = step as f32 * std::f32::consts::FRAC_PI_4;
+        for k in 1..=3 {
+            let d = radius * (1.6 + 1.1 * k as f32);
+            let dx = ang.cos() * d;
+            let dy = ang.sin() * d;
+            let (sx, sy) = (px + dx, py + dy);
+            if sx - ring1 < 0.0 || sy - ring1 < 0.0 || sx + ring1 >= w as f32 || sy + ring1 >= h as f32
+            {
+                continue;
+            }
+            // 同样像的两块，优先用近的：远处同色块接缝更容易露馅。
+            let bias = 1.0 + 0.12 * (k - 1) as f32;
+            let score = ring_ssd(img, px, py, sx, sy, radius, ring1) * bias;
+            if best.is_none_or(|b| score < b.0) {
+                best = Some((score, dx, dy));
+            }
+        }
+    }
+    let Some((_, dx, dy)) = best else {
+        return patch_ring_avg(img, px, py, radius);
+    };
+
+    let feather = (radius * 0.2).max(1.0);
+    for y in 0..h {
+        for x in 0..w {
+            let ddx = x as f32 + 0.5 - px;
+            let ddy = y as f32 + 0.5 - py;
+            let d = (ddx * ddx + ddy * ddy).sqrt();
+            if d > radius {
+                continue;
+            }
+            let sx = (x as f32 - dx).round().clamp(0.0, (w - 1) as f32) as u32;
+            let sy = (y as f32 - dy).round().clamp(0.0, (h - 1) as f32) as u32;
+            let src = *img.get_pixel(sx, sy);
+            let t = ((radius - d) / feather).clamp(0.0, 1.0);
+            let k = (t * 255.0) as u32;
+            let p = out.get_pixel_mut(x, y);
+            for c in 0..3 {
+                let a = u32::from(p[c]);
+                let b = u32::from(src[c]);
+                p[c] = ((a * (255 - k) + b * k) / 255) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// 两个圆盘外一圈的平均色差（越小越像）。
+fn ring_ssd(img: &RgbaImage, tx: f32, ty: f32, sx: f32, sy: f32, r0: f32, r1: f32) -> f32 {
+    const N: usize = 48;
+    let (w, h) = img.dimensions();
+    let mut sum = 0.0;
+    for i in 0..N {
+        let ang = i as f32 / N as f32 * std::f32::consts::TAU;
+        let rr = r0 + (r1 - r0) * ((i % 3) as f32 / 2.0);
+        let (cos, sin) = (ang.cos() * rr, ang.sin() * rr);
+        let ax = (tx + cos).clamp(0.0, (w - 1) as f32) as u32;
+        let ay = (ty + sin).clamp(0.0, (h - 1) as f32) as u32;
+        let bx = (sx + cos).clamp(0.0, (w - 1) as f32) as u32;
+        let by = (sy + sin).clamp(0.0, (h - 1) as f32) as u32;
+        let a = img.get_pixel(ax, ay);
+        let b = img.get_pixel(bx, by);
+        for c in 0..3 {
+            let d = f32::from(a[c]) - f32::from(b[c]);
+            sum += d * d;
+        }
+    }
+    sum / N as f32
+}
+
+/// 兜底：用圆盘外一圈的均值把这块抹平（画面边角没有可取样处时）。
+fn patch_ring_avg(img: &RgbaImage, px: f32, py: f32, radius: f32) -> RgbaImage {
+    let mut out = img.clone();
+    let (w, h) = img.dimensions();
+    let mut n = 0.0f32;
+    let mut acc = [0.0f32; 3];
+    for y in 0..h {
+        for x in 0..w {
+            let d = (((x as f32 + 0.5) - px).powi(2) + ((y as f32 + 0.5) - py).powi(2)).sqrt();
+            if !(radius..=radius * 1.6).contains(&d) {
+                continue;
+            }
+            let p = img.get_pixel(x, y);
+            for c in 0..3 {
+                acc[c] += f32::from(p[c]);
+            }
+            n += 1.0;
+        }
+    }
+    if n == 0.0 {
+        return out;
+    }
+    let fill = [acc[0] / n, acc[1] / n, acc[2] / n];
+    for y in 0..h {
+        for x in 0..w {
+            let d = (((x as f32 + 0.5) - px).powi(2) + ((y as f32 + 0.5) - py).powi(2)).sqrt();
+            if d > radius {
+                continue;
+            }
+            let t = ((radius - d) / (radius * 0.35).max(1.0)).clamp(0.0, 1.0);
+            let p = out.get_pixel_mut(x, y);
+            for c in 0..3 {
+                let a = f32::from(p[c]);
+                p[c] = (a * (1.0 - t) + fill[c] * t).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
     out
 }
 
@@ -792,6 +932,7 @@ pub fn apply(img: &RgbaImage, op: &EditOp) -> RgbaImage {
         EditOp::Crop { x, y, w, h } => crop(img, x, y, w, h),
         EditOp::Straighten(deg) => straighten(img, deg),
         EditOp::RedEye { cx, cy, r } => red_eye(img, cx, cy, r),
+        EditOp::Patch { cx, cy, r } => patch(img, cx, cy, r),
         // 文本由 UI 层按目标分辨率光栅化，这里只透传（见 `EditOp::Text` 的文档）。
         EditOp::Text { .. } => img.clone(),
         EditOp::FillLight(t) => fill_light(img, t),
@@ -1106,6 +1247,31 @@ mod tests {
     }
 
     #[test]
+    fn patch_removes_a_blemish_on_a_flat_background() {
+        // 平坦墙面上一个深色瑕疵：修完圆心应该回到墙面颜色附近。
+        let mut img = RgbaImage::from_pixel(120, 120, Rgba([190, 180, 168, 255]));
+        for y in 54..66 {
+            for x in 54..66 {
+                img.put_pixel(x, y, Rgba([70, 40, 30, 255]));
+            }
+        }
+        let out = apply(&img, &EditOp::Patch { cx: 0.5, cy: 0.5, r: 0.09 });
+        let p = out.get_pixel(60, 60);
+        assert!(
+            p[0] > 150 && p[1] > 140 && p[2] > 130,
+            "瑕疵没被盖掉：{p:?}"
+        );
+        assert_eq!(*out.get_pixel(2, 2), *img.get_pixel(2, 2), "圈外不该动");
+    }
+
+    #[test]
+    fn patch_in_a_corner_falls_back_without_panicking() {
+        let img = RgbaImage::from_pixel(40, 40, Rgba([120, 120, 120, 255]));
+        let out = apply(&img, &EditOp::Patch { cx: 0.0, cy: 0.0, r: 0.2 });
+        assert_eq!(out.dimensions(), img.dimensions());
+    }
+
+    #[test]
     fn red_eye_desaturates_only_the_red_disc() {
         let mut img = RgbaImage::from_pixel(60, 60, Rgba([200, 180, 170, 255]));
         // 圆心附近的红眼像素
@@ -1163,6 +1329,11 @@ mod tests {
                 cx: 0.5,
                 cy: 0.5,
                 r: 0.03,
+            },
+            EditOp::Patch {
+                cx: 0.5,
+                cy: 0.5,
+                r: 0.05,
             },
             EditOp::Text {
                 x: 0.5,

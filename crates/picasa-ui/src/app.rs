@@ -2937,11 +2937,18 @@ impl OpenPicasaApp {
             let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
             let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
             let close = if let Some(ed) = self.editor.as_mut() {
-                if esc && (ed.crop.is_some() || ed.straighten || ed.red_eye || ed.text.is_some()) {
+                if esc
+                    && (ed.crop.is_some()
+                        || ed.straighten
+                        || ed.red_eye
+                        || ed.text.is_some()
+                        || ed.repair)
+                {
                     ed.crop = None;
                     ed.straighten = false;
                     ed.red_eye = false;
                     ed.text = None;
+                    ed.repair = false;
                     false
                 } else if enter && ed.crop.is_some() {
                     ed.apply_crop();

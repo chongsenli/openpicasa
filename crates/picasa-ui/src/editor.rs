@@ -179,6 +179,8 @@ pub struct Editor {
     pub red_eye: bool,
     /// 文本态：面板换成输入框 + 字号，画布点一下定位置。
     pub text: Option<TextDraft>,
+    /// 照片修复态：在画布上点瑕疵，就近取样盖掉。
+    pub repair: bool,
 }
 
 /// 另存副本的参数（`docs/21` §P1：导出可缩放、可加文字水印）。
@@ -226,6 +228,7 @@ impl Editor {
             straighten: false,
             red_eye: false,
             text: None,
+            repair: false,
         }
     }
 
@@ -850,6 +853,10 @@ fn draw_panel_content(
         draw_text_controls(ui, painter, content, theme, ed);
         return content.height();
     }
+    if ed.repair {
+        draw_repair_controls(ui, painter, content, theme, ed);
+        return content.height();
+    }
 
     // 分组头
     let header = |painter: &egui::Painter, y: &mut f32, title: &str, count: &str| {
@@ -1018,7 +1025,7 @@ fn draw_panel_content(
             }
             y += 34.0 + 14.0;
 
-            header(painter, &mut y, "修复", "2 项");
+            header(painter, &mut y, "修复", "3 项");
             let r = Rect::from_min_size(pos2(x0, y), vec2(w, 34.0));
             if visible(r)
                 && tile(
@@ -1035,6 +1042,30 @@ fn draw_panel_content(
                 ed.red_eye = true;
                 ed.crop = None;
                 ed.straighten = false;
+                ed.picking = false;
+                ed.text = None;
+                ed.repair = false;
+                ed.sel = None;
+            }
+            y += 34.0 + 8.0;
+
+            let r = Rect::from_min_size(pos2(x0, y), vec2(w, 34.0));
+            if visible(r)
+                && tile(
+                    ui,
+                    painter,
+                    r,
+                    theme,
+                    Some(ei::WAND),
+                    "照片修复",
+                    ed.repair,
+                    ("ed-repair-tile", 0),
+                )
+            {
+                ed.repair = true;
+                ed.crop = None;
+                ed.straighten = false;
+                ed.red_eye = false;
                 ed.picking = false;
                 ed.text = None;
                 ed.sel = None;
@@ -1062,12 +1093,13 @@ fn draw_panel_content(
                 ed.crop = None;
                 ed.straighten = false;
                 ed.red_eye = false;
+                ed.repair = false;
                 ed.picking = false;
                 ed.sel = None;
             }
             y += 34.0 + 16.0;
 
-            let note = "照片修复 · 在后续接入（文本已可用）";
+            let note = "修复只存「修哪里」，执行时就近取样；原文件不动";
             let galley = painter.layout(
                 note.to_owned(),
                 FontId::proportional(10.5),
@@ -1893,6 +1925,29 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
         }
     }
 
+    // 照片修复：点一下就近取样，把这块盖掉（可连点）
+    if ed.repair {
+        let hit = ui.interact(img_rect, ui.scope_id().with("ed-repair"), Sense::click());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        rstroke(painter, img_rect, 0.0, hud_accent(), 1.5);
+        if let Some(pos) = hit.hover_pos() {
+            painter.circle_stroke(pos, 14.0, Stroke::new(1.0, hud_accent()));
+        }
+        if hit.clicked()
+            && let Some(pos) = hit.interact_pointer_pos()
+        {
+            let u = ((pos.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.0, 1.0);
+            let v = ((pos.y - img_rect.top()) / img_rect.height().max(1.0)).clamp(0.0, 1.0);
+            ed.stack.push(EditOp::Patch {
+                cx: u,
+                cy: v,
+                r: 0.045,
+            });
+            ed.sel = None;
+            ed.invalidate();
+        }
+    }
+
     // 文本：点一下把居中点挪过去，草稿就地画出来
     if ed.text.is_some() {
         let hit = ui.interact(img_rect, ui.scope_id().with("ed-text-pos"), Sense::click());
@@ -2082,6 +2137,18 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
             None,
             false,
             "ed-str-hint",
+        );
+    } else if ed.repair {
+        hud_pill(
+            ui,
+            painter,
+            pos2(stage.center().x, stage.bottom() - 18.0),
+            Align2::CENTER_BOTTOM,
+            "点一下瑕疵 · 就近取样盖掉 · 可连点",
+            theme,
+            None,
+            true,
+            "ed-repair-hint",
         );
     } else if let Some(t) = ed.text.as_ref() {
         let hint = if t.text.trim().is_empty() {
@@ -2490,6 +2557,103 @@ fn draw_straighten_controls(
         ("ed-str-done", 0),
     ) {
         ed.straighten = false;
+    }
+}
+
+/// 照片修复面板：已修几处 + 撤回 + 完成。
+fn draw_repair_controls(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    content: Rect,
+    theme: &Theme,
+    ed: &mut Editor,
+) {
+    let x0 = content.left() + 14.0;
+    let w = content.width() - 28.0;
+    let mut y = content.top() + 10.0;
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "照片修复",
+        crate::theme::semibold(13.0),
+        theme.text_primary,
+    );
+    y += 26.0;
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "在画面上点一下瑕疵：痘印、灰尘、电线、路人都行。",
+        FontId::proportional(11.0),
+        theme.text_secondary,
+    );
+    y += 20.0;
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "就近找最像的一块盖上去，边缘自动羽化。",
+        FontId::proportional(10.5),
+        theme.text_disabled,
+    );
+    y += 28.0;
+    let n = ed
+        .stack
+        .ops()
+        .iter()
+        .filter(|op| matches!(op, EditOp::Patch { .. }))
+        .count();
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        format!("已修 {n} 处"),
+        FontId::proportional(11.0),
+        if n > 0 {
+            theme.accent_ink
+        } else {
+            theme.text_secondary
+        },
+    );
+    y += 24.0;
+    let undo = Rect::from_min_size(pos2(x0, y), vec2(w, 30.0));
+    let can = n > 0;
+    if tile(
+        ui,
+        painter,
+        undo,
+        theme,
+        None,
+        "撤回最后一处",
+        false,
+        ("ed-repair-undo", 0),
+    ) && can
+    {
+        if let Some(i) = ed.stack.last_index_of_kind(&EditOp::Patch {
+            cx: 0.0,
+            cy: 0.0,
+            r: 0.0,
+        }) {
+            ed.stack.remove_at(i);
+            ed.sel = None;
+            ed.invalidate();
+        }
+    }
+    y += 38.0;
+    let done = Rect::from_min_size(pos2(x0, y), vec2(w, 32.0));
+    if tile(
+        ui,
+        painter,
+        done,
+        theme,
+        None,
+        "完成",
+        true,
+        ("ed-repair-done", 0),
+    ) {
+        ed.repair = false;
+        ed.sel = None;
     }
 }
 
@@ -3169,6 +3333,35 @@ mod tests {
             tall,
         );
         assert!(wide.bottom() <= 1.0 + 1e-6 && wide.height() > 0.02);
+    }
+
+    #[test]
+    fn repair_undo_takes_the_last_patch_not_the_first() {
+        let mut st = EditStack::new();
+        st.push(EditOp::Patch {
+            cx: 0.2,
+            cy: 0.3,
+            r: 0.04,
+        });
+        st.push(EditOp::Patch {
+            cx: 0.6,
+            cy: 0.5,
+            r: 0.04,
+        });
+        let i = st
+            .last_index_of_kind(&EditOp::Patch {
+                cx: 0.0,
+                cy: 0.0,
+                r: 0.0,
+            })
+            .expect("应能找到修复指令");
+        assert_eq!(i, 1, "撤回的应该是最后一条");
+        assert!(st.remove_at(i).is_some());
+        assert_eq!(st.ops().len(), 1);
+        match &st.ops()[0] {
+            EditOp::Patch { cx, .. } => assert!((cx - 0.2).abs() < 1e-6),
+            other => panic!("剩下的应是第一条修复：{other:?}"),
+        }
     }
 
     #[test]
