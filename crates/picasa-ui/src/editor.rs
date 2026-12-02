@@ -102,6 +102,17 @@ pub struct FilmPhoto {
     pub selected: bool,
 }
 
+/// 剪裁态：画布上拖框。
+#[derive(Clone, Copy, Debug)]
+pub struct CropState {
+    /// 归一化选区（0..=1，相对**当前**画面）。
+    pub rect: Rect,
+    /// 拖拽起点（归一化）。`None` = 还没开始拖。
+    pub from: Option<egui::Pos2>,
+    /// 锁定比例（像素宽 / 像素高）。`None` = 自由。
+    pub aspect: Option<f32>,
+}
+
 /// 编辑台状态。
 pub struct Editor {
     pub photo_id: i64,
@@ -137,6 +148,10 @@ pub struct Editor {
     /// 点画面取样必须落在**看到的**那张图上：直接在 `src` 上取样，
     /// 旋转/翻转之后就取到反方向的像素了。
     pick_img: Option<image::RgbaImage>,
+    /// 剪裁态（`None` = 不在剪裁）。
+    pub crop: Option<CropState>,
+    /// 拉直态：面板换成一根角度滑杆。
+    pub straighten: bool,
 }
 
 /// 另存副本的参数（`docs/21` §P1：导出可缩放、可加文字水印）。
@@ -163,7 +178,6 @@ impl Editor {
             photo_id,
             name,
             src,
-            stack: EditStack::new(),
             tex: None,
             tex_size: Vec2::ZERO,
             orig_tex: None,
@@ -176,15 +190,37 @@ impl Editor {
             fx_tex: vec![None; EFFECTS.len()],
             fx_size: vec![Vec2::ZERO; EFFECTS.len()],
             fx_next: 0,
+            stack: EditStack::new(),
             split: 0.5,
             comparing: false,
             picking: false,
             pick_img: None,
+            crop: None,
+            straighten: false,
         }
     }
 
     fn invalidate(&mut self) {
         self.dirty = true;
+    }
+
+    /// 应用当前剪裁选区：压成一条 `Crop` 指令。
+    ///
+    /// 选区小于 2% 时不落指令——那多半是误点，不是用户想要的剪裁。
+    pub fn apply_crop(&mut self) {
+        if let Some(c) = self.crop.take() {
+            let r = c.rect;
+            if r.width() > 0.02 && r.height() > 0.02 {
+                self.stack.push(EditOp::Crop {
+                    x: r.left(),
+                    y: r.top(),
+                    w: r.width(),
+                    h: r.height(),
+                });
+            }
+            self.sel = None;
+            self.invalidate();
+        }
     }
 }
 
@@ -768,6 +804,16 @@ fn draw_panel_content(
     let id = ui.scope_id();
     let visible = |r: Rect| r.intersects(content);
 
+    // 剪裁 / 拉直是「画布在等一次拖拽」的模态，面板整页换成对应控件。
+    if ed.crop.is_some() {
+        draw_crop_controls(ui, painter, content, theme, ed);
+        return content.height();
+    }
+    if ed.straighten {
+        draw_straighten_controls(ui, painter, content, theme, ed);
+        return content.height();
+    }
+
     // 分组头
     let header = |painter: &egui::Painter, y: &mut f32, title: &str, count: &str| {
         txt(
@@ -849,6 +895,7 @@ fn draw_panel_content(
                     cur,
                     0.0,
                     1.0,
+                    SliderUnit::Percent,
                 ) {
                     apply_slider(ed, EditOp::FillLight(ev), ev.abs() < 0.005);
                 }
@@ -894,7 +941,47 @@ fn draw_panel_content(
             }
             y += h * 2.0 + 10.0 + 16.0;
 
-            let note = "剪裁 · 拉直 · 红眼 · 修复 · 文本 在 S11 接入";
+            header(painter, &mut y, "剪裁与拉直", "2 项");
+            let tw = (w - 10.0) / 2.0;
+            let modes: [(&'static [crate::icons_lucide::SubPath], &str, bool); 2] =
+                [(ei::CROP, "剪裁", false), (ei::STRAIGHTEN, "拉直", true)];
+            for (i, (icon, label, is_straighten)) in modes.into_iter().enumerate() {
+                let r = Rect::from_min_size(pos2(x0 + (tw + 10.0) * i as f32, y), vec2(tw, 34.0));
+                let active = if is_straighten {
+                    ed.straighten
+                } else {
+                    ed.crop.is_some()
+                };
+                if visible(r)
+                    && tile(
+                        ui,
+                        painter,
+                        r,
+                        theme,
+                        Some(icon),
+                        label,
+                        active,
+                        ("ed-crop-mode", i),
+                    )
+                {
+                    if is_straighten {
+                        ed.straighten = true;
+                        ed.crop = None;
+                    } else {
+                        ed.crop = Some(CropState {
+                            rect: Rect::from_min_max(pos2(0.05, 0.05), pos2(0.95, 0.95)),
+                            from: None,
+                            aspect: None,
+                        });
+                        ed.straighten = false;
+                    }
+                    ed.picking = false;
+                    ed.sel = None;
+                }
+            }
+            y += 34.0 + 14.0;
+
+            let note = "红眼 · 修复 · 文本 在后续接入";
             let galley = painter.layout(
                 note.to_owned(),
                 FontId::proportional(10.5),
@@ -926,6 +1013,7 @@ fn draw_panel_content(
                         cur,
                         *lo,
                         *hi,
+                        SliderUnit::Percent,
                     )
                 {
                     let next = make_scalar(template, ev);
@@ -1252,6 +1340,16 @@ fn fx_tile(
 /// 一条内联滑杆。返回新值（`Some` = 这一帧被改过）。
 ///
 /// 双向参数（-1..1）的填充从中点起画，否则「停在 0」看起来像「拉到 50%」。
+/// 滑杆的显示口径：-1..1 的调整量用百分比（+28），角度用度（+4.5°）。
+///
+/// 面板里的细滑杆量程不一样（补光 0..1、色温 -1..1、拉直 ±15），
+/// 统一按 `×100` 显示会把 4.5° 写成「+450」，所以把口径显式传进来。
+#[derive(Clone, Copy, PartialEq)]
+enum SliderUnit {
+    Percent,
+    Degrees,
+}
+
 fn slider_row(
     ui: &egui::Ui,
     painter: &egui::Painter,
@@ -1262,6 +1360,7 @@ fn slider_row(
     value: f32,
     lo: f32,
     hi: f32,
+    unit: SliderUnit,
 ) -> Option<f32> {
     let bipolar = lo < 0.0 && hi > 0.0;
     let v = value.clamp(lo, hi);
@@ -1276,11 +1375,19 @@ fn slider_row(
         FontId::proportional(12.0),
         theme.text_primary,
     );
-    let shown = (v * 100.0).round() as i32;
-    let val_text = if bipolar {
-        format!("{shown:+}")
-    } else {
-        format!("{shown}")
+    let (val_text, quant) = match unit {
+        SliderUnit::Percent => {
+            let shown = (v * 100.0).round() as i32;
+            (
+                if bipolar {
+                    format!("{shown:+}")
+                } else {
+                    format!("{shown}")
+                },
+                0.01,
+            )
+        }
+        SliderUnit::Degrees => (format!("{v:+.1}°"), 0.1),
     };
     let val_color = if (v).abs() < 0.005 {
         theme.text_secondary
@@ -1339,8 +1446,8 @@ fn slider_row(
         if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
             let tt = ((p.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
             let raw = lo + tt * (hi - lo);
-            // 量化到 1%：显示与像素都不抖。
-            let q = (raw * 100.0).round() / 100.0;
+            // 量化：百分比到 1%、角度到 0.1°，显示与像素都不抖。
+            let q = (raw / quant).round() * quant;
             if (q - v).abs() > 0.0001 {
                 return Some(q);
             }
@@ -1586,6 +1693,11 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
         }
     }
 
+    // 剪裁：画布上拖框（在照片之上、原图对比之下）
+    if ed.crop.is_some() {
+        crop_overlay(ui, painter, img_rect, theme, ed);
+    }
+
     if let Some(orig) = ed.orig_tex.as_ref() {
         if holding {
             painter.image(
@@ -1686,7 +1798,31 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
         false,
         "ed-zoom",
     );
-    if ed.picking {
+    if ed.crop.is_some() {
+        hud_pill(
+            ui,
+            painter,
+            pos2(stage.center().x, stage.bottom() - 18.0),
+            Align2::CENTER_BOTTOM,
+            "拖动框选 · Enter 应用 · Esc 取消",
+            theme,
+            None,
+            true,
+            "ed-crop-hint",
+        );
+    } else if ed.straighten {
+        hud_pill(
+            ui,
+            painter,
+            pos2(stage.center().x, stage.bottom() - 18.0),
+            Align2::CENTER_BOTTOM,
+            "拖滑杆看效果 · 点面板里的「完成」",
+            theme,
+            None,
+            false,
+            "ed-str-hint",
+        );
+    } else if ed.picking {
         hud_pill(
             ui,
             painter,
@@ -1723,6 +1859,359 @@ fn draw_stage(ui: &egui::Ui, painter: &egui::Painter, stage: Rect, theme: &Theme
         if r {
             ed.comparing = !ed.comparing;
         }
+    }
+}
+
+// ---------------------------------------------------------------- 剪裁 / 拉直
+
+/// 归一化选区：两个角点夹进 0..=1，并保证最小边长 2%。
+fn norm_rect(a: egui::Pos2, b: egui::Pos2) -> Rect {
+    let x0 = a.x.min(b.x).clamp(0.0, 1.0);
+    let y0 = a.y.min(b.y).clamp(0.0, 1.0);
+    let x1 = a.x.max(b.x).clamp(0.0, 1.0);
+    let y1 = a.y.max(b.y).clamp(0.0, 1.0);
+    Rect::from_min_max(pos2(x0, y0), pos2(x1.max(x0 + 0.02), y1.max(y0 + 0.02)))
+}
+
+/// 按锁定比例修正选区。
+///
+/// 比例是**像素**口径（用户看到的 16:9），不是归一化口径：归一化矩形落在
+/// 竖图上时，同样的 0.5 × 0.5 会是 1:1 的像素框吗？不是——所以这里要用
+/// `src` 的宽高把归一化宽高换算回像素再算，最后再折算回去。
+fn with_aspect(r: Rect, aspect: Option<f32>, src: Vec2) -> Rect {
+    let Some(a) = aspect else { return r };
+    let (iw, ih) = (src.x.max(1.0), src.y.max(1.0));
+    let h_norm = (r.width() * iw / a / ih).clamp(0.02, 1.0);
+    let mut rect = Rect::from_min_size(r.min, vec2(r.width(), h_norm));
+    if rect.bottom() > 1.0 {
+        rect = rect.translate(vec2(0.0, 1.0 - rect.bottom()));
+    }
+    rect
+}
+
+/// 画布上的剪裁覆盖层：暗角 + 三分线 + 四角把手 + 尺寸读数。
+fn crop_overlay(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    img_rect: Rect,
+    theme: &Theme,
+    ed: &mut Editor,
+) {
+    let Some(mut crop) = ed.crop else { return };
+    let (iw, ih) = (ed.src.width().max(1) as f32, ed.src.height().max(1) as f32);
+    let resp = ui.interact(
+        img_rect,
+        ui.scope_id().with("ed-crop"),
+        Sense::click_and_drag(),
+    );
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    let to_norm = |p: egui::Pos2| {
+        pos2(
+            ((p.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.0, 1.0),
+            ((p.y - img_rect.top()) / img_rect.height().max(1.0)).clamp(0.0, 1.0),
+        )
+    };
+    if resp.drag_started()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        crop.from = Some(to_norm(p));
+    }
+    if resp.dragged()
+        && let (Some(from), Some(p)) = (crop.from, resp.interact_pointer_pos())
+    {
+        crop.rect = with_aspect(norm_rect(from, to_norm(p)), crop.aspect, vec2(iw, ih));
+    }
+    if resp.drag_stopped() {
+        crop.from = None;
+    }
+    ed.crop = Some(crop);
+
+    // 选区在屏幕上的位置
+    let sel = Rect::from_min_max(
+        pos2(
+            img_rect.left() + crop.rect.left() * img_rect.width(),
+            img_rect.top() + crop.rect.top() * img_rect.height(),
+        ),
+        pos2(
+            img_rect.left() + crop.rect.right() * img_rect.width(),
+            img_rect.top() + crop.rect.bottom() * img_rect.height(),
+        ),
+    );
+    // 选区外压暗
+    let scrim = Color32::from_black_alpha(120);
+    for r in [
+        Rect::from_min_max(img_rect.min, pos2(img_rect.right(), sel.top())),
+        Rect::from_min_max(pos2(img_rect.left(), sel.bottom()), img_rect.max),
+        Rect::from_min_max(
+            pos2(img_rect.left(), sel.top()),
+            pos2(sel.left(), sel.bottom()),
+        ),
+        Rect::from_min_max(
+            pos2(sel.right(), sel.top()),
+            pos2(img_rect.right(), sel.bottom()),
+        ),
+    ] {
+        painter.rect_filled(r, 0.0, scrim);
+    }
+    // 三分线
+    for k in 1..3 {
+        let f = k as f32 / 3.0;
+        let x = sel.left() + sel.width() * f;
+        let y = sel.top() + sel.height() * f;
+        let line = Stroke::new(1.0, Color32::from_white_alpha(70));
+        painter.line_segment([pos2(x, sel.top()), pos2(x, sel.bottom())], line);
+        painter.line_segment([pos2(sel.left(), y), pos2(sel.right(), y)], line);
+    }
+    rstroke(painter, sel, 0.0, hud_accent(), 1.5);
+    for c in [
+        sel.left_top(),
+        sel.right_top(),
+        sel.left_bottom(),
+        sel.right_bottom(),
+    ] {
+        let h = Rect::from_center_size(c, Vec2::splat(9.0));
+        painter.rect_filled(h, 2.0, Color32::WHITE);
+        rstroke(painter, h, 2.0, hud_accent(), 1.0);
+    }
+    // 尺寸读数（跟着选区的底边，别挡住照片主体）
+    let pw = (crop.rect.width() * iw).round().max(1.0) as u32;
+    let ph = (crop.rect.height() * ih).round().max(1.0) as u32;
+    let label = format!("{pw} × {ph}");
+    let font = FontId::proportional(11.0);
+    let tw = text_width(painter, &label, &font);
+    let pill = Rect::from_center_size(
+        pos2(
+            sel.center().x,
+            (sel.bottom() + 18.0).min(img_rect.bottom() - 14.0),
+        ),
+        vec2(tw + 20.0, 22.0),
+    );
+    rrect(painter, pill, 11.0, hud_bg());
+    txt(
+        painter,
+        pill.center(),
+        Align2::CENTER_CENTER,
+        &label,
+        font,
+        HUD_TEXT,
+    );
+    let _ = theme;
+}
+
+/// 剪裁面板：比例 + 尺寸读数 + 取消 / 应用。
+fn draw_crop_controls(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    content: Rect,
+    theme: &Theme,
+    ed: &mut Editor,
+) {
+    let x0 = content.left() + 14.0;
+    let w = content.width() - 28.0;
+    let mut y = content.top() + 10.0;
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "剪裁",
+        crate::theme::semibold(13.0),
+        theme.text_primary,
+    );
+    txt(
+        painter,
+        pos2(x0 + w, y),
+        Align2::RIGHT_TOP,
+        "在画布上拖一个框",
+        FontId::proportional(10.0),
+        theme.text_disabled,
+    );
+    y += 26.0;
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "比例",
+        crate::theme::semibold(10.5),
+        theme.sidebar_section_text,
+    );
+    y += 22.0;
+    let opts: [(&str, Option<f32>); 5] = [
+        ("自由", None),
+        ("1:1", Some(1.0)),
+        ("4:3", Some(4.0 / 3.0)),
+        ("3:2", Some(1.5)),
+        ("16:9", Some(16.0 / 9.0)),
+    ];
+    let bw = (w - 8.0) / 2.0;
+    let src = vec2(ed.src.width() as f32, ed.src.height() as f32);
+    let mut pick: Option<Option<f32>> = None;
+    for (i, (label, aspect)) in opts.into_iter().enumerate() {
+        let r = Rect::from_min_size(
+            pos2(x0 + (bw + 8.0) * (i % 2) as f32, y + 34.0 * (i / 2) as f32),
+            vec2(bw, 30.0),
+        );
+        let active = ed.crop.map(|c| c.aspect) == Some(aspect);
+        if tile(
+            ui,
+            painter,
+            r,
+            theme,
+            None,
+            label,
+            active,
+            ("ed-crop-aspect", i),
+        ) {
+            pick = Some(aspect);
+        }
+    }
+    if let Some(aspect) = pick
+        && let Some(mut c) = ed.crop
+    {
+        c.aspect = aspect;
+        c.rect = with_aspect(c.rect, aspect, src);
+        ed.crop = Some(c);
+    }
+    // 5 个比例选项排成 3 行（2 + 2 + 1），别按 2 行算高度，否则
+    // 「选区 … px」会压在最后一行上。
+    y += 34.0 * 3.0 + 4.0;
+
+    if let Some(c) = ed.crop {
+        let pw = (c.rect.width() * src.x).round().max(1.0) as u32;
+        let ph = (c.rect.height() * src.y).round().max(1.0) as u32;
+        txt(
+            painter,
+            pos2(x0, y),
+            Align2::LEFT_TOP,
+            format!("选区 {pw} × {ph} px"),
+            FontId::proportional(11.0),
+            theme.text_secondary,
+        );
+    }
+    y += 24.0;
+    let bw = (w - 8.0) / 2.0;
+    let cancel = Rect::from_min_size(pos2(x0, y), vec2(bw, 32.0));
+    let apply = Rect::from_min_size(pos2(x0 + bw + 8.0, y), vec2(bw, 32.0));
+    if tile(
+        ui,
+        painter,
+        cancel,
+        theme,
+        None,
+        "取消",
+        false,
+        ("ed-crop-cancel", 0),
+    ) {
+        ed.crop = None;
+    }
+    let resp = ui.interact(apply, ui.scope_id().with("ed-crop-apply"), Sense::click());
+    let bg = if resp.hovered() {
+        theme.accent_ink
+    } else {
+        theme.selected
+    };
+    rrect(painter, apply, 9.0, bg);
+    txt(
+        painter,
+        apply.center(),
+        Align2::CENTER_CENTER,
+        "应用",
+        crate::theme::semibold(12.0),
+        Color32::WHITE,
+    );
+    if resp.clicked() {
+        ed.apply_crop();
+    }
+    txt(
+        painter,
+        pos2(x0, apply.bottom() + 12.0),
+        Align2::LEFT_TOP,
+        "剪裁只改构图，原文件不动；导出时按选区出图。",
+        FontId::proportional(10.5),
+        theme.text_disabled,
+    );
+}
+
+/// 拉直面板：一根角度滑杆。
+fn draw_straighten_controls(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    content: Rect,
+    theme: &Theme,
+    ed: &mut Editor,
+) {
+    let x0 = content.left() + 14.0;
+    let w = content.width() - 28.0;
+    let mut y = content.top() + 10.0;
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "拉直",
+        crate::theme::semibold(13.0),
+        theme.text_primary,
+    );
+    y += 26.0;
+    let cur = ed
+        .stack
+        .index_of_kind(&EditOp::Straighten(0.0))
+        .and_then(|i| ed.stack.ops().get(i))
+        .and_then(op_value)
+        .unwrap_or(0.0);
+    let r = Rect::from_min_size(pos2(x0, y), vec2(w, 44.0));
+    if let Some(ev) = slider_row(
+        ui,
+        painter,
+        r,
+        theme,
+        ui.scope_id().with("ed-straighten"),
+        "角度",
+        cur,
+        -15.0,
+        15.0,
+        SliderUnit::Degrees,
+    ) {
+        apply_slider(ed, EditOp::Straighten(ev), ev.abs() < 0.05);
+    }
+    y += 44.0 + 10.0;
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "照片会自动放大到四角不留空，画幅比例不变。",
+        FontId::proportional(10.5),
+        theme.text_disabled,
+    );
+    y += 34.0;
+    let bw = (w - 8.0) / 2.0;
+    let cancel = Rect::from_min_size(pos2(x0, y), vec2(bw, 32.0));
+    let done = Rect::from_min_size(pos2(x0 + bw + 8.0, y), vec2(bw, 32.0));
+    if tile(
+        ui,
+        painter,
+        cancel,
+        theme,
+        None,
+        "取消",
+        false,
+        ("ed-str-cancel", 0),
+    ) {
+        if let Some(i) = ed.stack.index_of_kind(&EditOp::Straighten(0.0)) {
+            ed.stack.remove_at(i);
+        }
+        ed.straighten = false;
+        ed.invalidate();
+    }
+    if tile(
+        ui,
+        painter,
+        done,
+        theme,
+        None,
+        "完成",
+        true,
+        ("ed-str-done", 0),
+    ) {
+        ed.straighten = false;
     }
 }
 
@@ -2122,6 +2611,59 @@ const _: f32 = Metrics::SIDEBAR_DEFAULT_W;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn norm_rect_clamps_and_keeps_a_minimum_size() {
+        let r = norm_rect(pos2(1.4, -0.2), pos2(0.3, 0.6));
+        assert!((r.left() - 0.3).abs() < 1e-6);
+        assert!((r.top() - 0.0).abs() < 1e-6);
+        assert!((r.right() - 1.0).abs() < 1e-6);
+        assert!((r.bottom() - 0.6).abs() < 1e-6);
+        // 退化成一个点也要有最小边长，否则会落一条 0 宽指令。
+        let tiny = norm_rect(pos2(0.5, 0.5), pos2(0.5, 0.5));
+        assert!(tiny.width() >= 0.02 - 1e-6 && tiny.height() >= 0.02 - 1e-6);
+    }
+
+    #[test]
+    fn with_aspect_uses_pixel_ratio_not_normalized_ratio() {
+        // 4:3 横图上锁 1:1：归一化宽 0.5 → 像素宽 200，高应是 200 px
+        // = 200/300 归一化 ≈ 0.667。若按归一化宽高比算，会错成 0.5。
+        let src = vec2(400.0, 300.0);
+        let r = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.5, 0.5));
+        let out = with_aspect(r, Some(1.0), src);
+        assert!((out.width() - 0.5).abs() < 1e-3);
+        assert!((out.height() - 0.5 * 400.0 / 300.0).abs() < 1e-3);
+        // 竖图上锁 16:9 会把高度压扁，但不能越界。
+        let tall = vec2(300.0, 400.0);
+        let wide = with_aspect(
+            Rect::from_min_max(pos2(0.1, 0.1), pos2(0.9, 0.9)),
+            Some(16.0 / 9.0),
+            tall,
+        );
+        assert!(wide.bottom() <= 1.0 + 1e-6 && wide.height() > 0.02);
+    }
+
+    #[test]
+    fn apply_crop_pushes_a_crop_op_and_clears_the_mode() {
+        let img = image::RgbaImage::from_pixel(40, 30, image::Rgba([10, 20, 30, 255]));
+        let mut ed = Editor::new(1, "a.jpg".into(), img);
+        ed.crop = Some(CropState {
+            rect: Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0)),
+            from: None,
+            aspect: None,
+        });
+        ed.apply_crop();
+        assert!(ed.crop.is_none(), "应用后应退出剪裁态");
+        let ops = ed.stack.ops();
+        assert_eq!(ops.len(), 1);
+        match ops[0] {
+            EditOp::Crop { x, y, w, h } => {
+                assert!((x - 0.25).abs() < 1e-5 && (w - 0.5).abs() < 1e-5);
+                assert!(y.abs() < 1e-5 && (h - 1.0).abs() < 1e-5);
+            }
+            other => panic!("应压成 Crop 指令，实际 {other:?}"),
+        }
+    }
 
     #[test]
     fn sample_pick_reads_the_pixel_under_the_cursor() {

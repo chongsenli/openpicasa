@@ -19,6 +19,10 @@ pub enum EditOp {
     Rotate90 { cw: bool },
     FlipH,
     FlipV,
+    /// 剪裁：归一化矩形（左上 + 宽高，0..=1），相对**当前**画面。
+    Crop { x: f32, y: f32, w: f32, h: f32 },
+    /// 拉直：旋转角度（度，正值顺时针），自动放大到四角不留空。
+    Straighten(f32),
     /// 补光 0..=1：抬暗部、不动高光。
     FillLight(f32),
     /// 高光 -1..=1：负值压高光（找回天空细节），正值提亮。
@@ -71,6 +75,8 @@ pub fn op_label(op: &EditOp) -> &'static str {
         EditOp::Rotate90 { cw: false } => "向左旋转 90°",
         EditOp::FlipH => "水平翻转",
         EditOp::FlipV => "垂直翻转",
+        EditOp::Crop { .. } => "剪裁",
+        EditOp::Straighten(_) => "拉直",
         EditOp::FillLight(_) => "补光",
         EditOp::Highlights(_) => "高光",
         EditOp::Shadows(_) => "阴影",
@@ -109,7 +115,8 @@ pub fn op_value(op: &EditOp) -> Option<f32> {
         | EditOp::Warmth(v)
         | EditOp::SoftFocus(v)
         | EditOp::Glow(v)
-        | EditOp::FilterBw(v) => v,
+        | EditOp::FilterBw(v)
+        | EditOp::Straighten(v) => v,
         _ => return None,
     })
 }
@@ -401,6 +408,85 @@ fn neutral(img: &RgbaImage, r: u8, g: u8, b: u8) -> RgbaImage {
     })
 }
 
+/// 剪裁：归一化矩形换算成像素后裁掉四周。
+///
+/// 矩形夹在画面内、宽高至少 1 px；空矩形或退化矩形原样返回，
+/// 免得把 0 宽的照片写进下游（缩放会 panic）。
+fn crop(img: &RgbaImage, x: f32, y: f32, w: f32, h: f32) -> RgbaImage {
+    let (iw, ih) = img.dimensions();
+    if iw == 0 || ih == 0 {
+        return img.clone();
+    }
+    let x0 = (x.clamp(0.0, 1.0) * iw as f32).round() as u32;
+    let y0 = (y.clamp(0.0, 1.0) * ih as f32).round() as u32;
+    let x1 = ((x.clamp(0.0, 1.0) + w.clamp(0.0, 1.0)) * iw as f32).round() as u32;
+    let y1 = ((y.clamp(0.0, 1.0) + h.clamp(0.0, 1.0)) * ih as f32).round() as u32;
+    let x0 = x0.min(iw - 1);
+    let y0 = y0.min(ih - 1);
+    let cw = x1.saturating_sub(x0).max(1).min(iw - x0);
+    let ch = y1.saturating_sub(y0).max(1).min(ih - y0);
+    image::imageops::crop_imm(img, x0, y0, cw, ch).to_image()
+}
+
+/// 拉直：绕中心旋转，再放大到四角不留空（结果与原图同尺寸）。
+///
+/// 直接旋转（expand=false）会在四角留黑边；放大倍数取
+/// `max((w·cos+h·sin)/w, (w·sin+h·cos)/h)`，正好让旋转后的画面铺满原框。
+/// 采样用双线性，避免小角度旋转后的锯齿。
+fn straighten(img: &RgbaImage, deg: f32) -> RgbaImage {
+    let deg = deg.clamp(-15.0, 15.0);
+    if deg.abs() < 0.01 {
+        return img.clone();
+    }
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return img.clone();
+    }
+    let a = deg.to_radians();
+    let (sin, cos) = a.sin_cos();
+    let (fw, fh) = (w as f32, h as f32);
+    let s = ((fw * cos.abs() + fh * sin.abs()) / fw)
+        .max((fw * sin.abs() + fh * cos.abs()) / fh);
+    let (cw, ch) = (fw / 2.0, fh / 2.0);
+    let mut out = RgbaImage::new(w, h);
+    out.as_mut().par_chunks_mut(4).enumerate().for_each(|(i, px)| {
+        let x = (i as u32 % w) as f32 + 0.5 - cw;
+        let y = (i as u32 / w) as f32 + 0.5 - ch;
+        let sx = (x * cos + y * sin) / s + cw - 0.5;
+        let sy = (-x * sin + y * cos) / s + ch - 0.5;
+        let (r, g, b) = bilinear(img, sx, sy);
+        px.copy_from_slice(&[r, g, b, 255]);
+    });
+    out
+}
+
+/// 双线性取样（坐标夹在画面内，不产生透明边）。
+fn bilinear(img: &RgbaImage, x: f32, y: f32) -> (u8, u8, u8) {
+    let (w, h) = img.dimensions();
+    let x = x.clamp(0.0, (w - 1) as f32);
+    let y = y.clamp(0.0, (h - 1) as f32);
+    let x0 = x.floor() as u32;
+    let y0 = y.floor() as u32;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let p00 = img.get_pixel(x0, y0);
+    let p10 = img.get_pixel(x1, y0);
+    let p01 = img.get_pixel(x0, y1);
+    let p11 = img.get_pixel(x1, y1);
+    let mix = |a: u8, b: u8, c: u8, d: u8, fx: f32, fy: f32| {
+        let top = a as f32 + (b as f32 - a as f32) * fx;
+        let bot = c as f32 + (d as f32 - c as f32) * fx;
+        (top + (bot - top) * fy).round().clamp(0.0, 255.0) as u8
+    };
+    (
+        mix(p00[0], p10[0], p01[0], p11[0], fx, fy),
+        mix(p00[1], p10[1], p01[1], p11[1], fx, fy),
+        mix(p00[2], p10[2], p01[2], p11[2], fx, fy),
+    )
+}
+
 fn sepia(img: &RgbaImage, t: f32) -> RgbaImage {
     let t = t.clamp(0.0, 1.0);
     map_rgb(img, move |r, g, b| {
@@ -647,6 +733,8 @@ pub fn apply(img: &RgbaImage, op: &EditOp) -> RgbaImage {
         EditOp::Rotate90 { cw: false } => image::imageops::rotate270(img),
         EditOp::FlipH => image::imageops::flip_horizontal(img),
         EditOp::FlipV => image::imageops::flip_vertical(img),
+        EditOp::Crop { x, y, w, h } => crop(img, x, y, w, h),
+        EditOp::Straighten(deg) => straighten(img, deg),
         EditOp::FillLight(t) => fill_light(img, t),
         EditOp::Highlights(t) => highlights(img, t),
         EditOp::Shadows(t) => shadows(img, t),
@@ -896,6 +984,69 @@ mod tests {
     }
 
     #[test]
+    fn crop_keeps_the_requested_half() {
+        let mut img = RgbaImage::new(100, 50);
+        for (x, _y, p) in img.enumerate_pixels_mut() {
+            *p = if x < 50 {
+                Rgba([200, 30, 30, 255])
+            } else {
+                Rgba([30, 30, 200, 255])
+            };
+        }
+        let out = apply(
+            &img,
+            &EditOp::Crop {
+                x: 0.5,
+                y: 0.0,
+                w: 0.5,
+                h: 1.0,
+            },
+        );
+        assert_eq!(out.dimensions(), (50, 50));
+        assert_eq!(out.get_pixel(0, 0)[2], 200, "右半的画面应被保留");
+    }
+
+    #[test]
+    fn crop_on_a_degenerate_rect_still_returns_pixels() {
+        // 面板里的矩形可能是 0 宽（拖到边界），不能让下游拿到 0 宽图。
+        let img = flat(10, 20, 30);
+        let out = apply(
+            &img,
+            &EditOp::Crop {
+                x: 1.0,
+                y: 1.0,
+                w: 0.0,
+                h: 0.0,
+            },
+        );
+        assert!(out.width() >= 1 && out.height() >= 1);
+    }
+
+    #[test]
+    fn straighten_keeps_size_and_has_no_empty_corners() {
+        // 注意 `flat` 是「造一张 4×3 的纯色小图」，参数是颜色不是尺寸；
+        // 这里要量四角，必须自己造一张够大的图。
+        let mut img = RgbaImage::new(200, 120);
+        for px in img.pixels_mut() {
+            *px = Rgba([200, 120, 60, 255]);
+        }
+        let out = apply(&img, &EditOp::Straighten(5.0));
+        assert_eq!(out.dimensions(), img.dimensions());
+        // 放大到铺满后四角仍是原色，不是黑边。
+        for (x, y) in [(0, 0), (199, 0), (0, 119), (199, 119)] {
+            let p = out.get_pixel(x, y);
+            assert!(p[0] > 150 && p[1] > 80, "角上出现空像素：({x},{y}) {p:?}");
+        }
+    }
+
+    #[test]
+    fn straighten_by_near_zero_is_identity() {
+        let img = flat(40, 40, 40);
+        let out = apply(&img, &EditOp::Straighten(0.0));
+        assert_eq!(out.as_raw(), img.as_raw());
+    }
+
+    #[test]
     fn labels_cover_every_op() {
         // 每个变体都要有中文名，编辑台列表才不会出现空行。
         for op in [
@@ -923,6 +1074,8 @@ mod tests {
             EditOp::PartialBw { cx: 0.5, cy: 0.5, r: 0.3, feather: 0.1 },
             EditOp::GradientTint { hue: 1.0, amount: 0.5 },
             EditOp::Neutral { r: 200, g: 160, b: 120 },
+            EditOp::Crop { x: 0.1, y: 0.1, w: 0.8, h: 0.8 },
+            EditOp::Straighten(3.0),
         ] {
             assert!(!op_label(&op).is_empty(), "{op:?} 缺中文名");
         }

@@ -2930,9 +2930,27 @@ impl OpenPicasaApp {
         if self.confirm_trash.is_some() {
             return;
         }
-        // 编辑台也是模态：开着时只认 Esc（关台），别让 ←/→/空格 串到底层图库。
+        // 编辑台也是模态：开着时只认 Esc（关台 / 退出剪裁拉直），别让 ←/→/空格
+        // 串到底层图库。剪裁态先吃 Esc（取消选区）与 Enter（应用），
+        // 用户按第二次 Esc 才关台——不然一按就整台关掉，选区白拖。
         if self.editor.is_some() {
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+            let close = if let Some(ed) = self.editor.as_mut() {
+                if esc && (ed.crop.is_some() || ed.straighten) {
+                    ed.crop = None;
+                    ed.straighten = false;
+                    false
+                } else if enter && ed.crop.is_some() {
+                    ed.apply_crop();
+                    false
+                } else {
+                    esc
+                }
+            } else {
+                false
+            };
+            if close {
                 self.editor = None;
             }
             return;
