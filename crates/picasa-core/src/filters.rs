@@ -51,6 +51,24 @@ const SKIP_DIR_NAMES: &[&str] = &[
     "target",
 ];
 
+/// C 级 RAW 扩展名（只提取文件里的内嵌预览，不做 full develop）。
+pub const RAW_EXTENSIONS: &[&str] = &["dng", "cr2", "cr3", "nef", "arw", "raf", "rwl", "rw2"];
+
+/// 文件名/路径是不是 RAW（按扩展名，大小写不敏感）。
+///
+/// 查看器用它决定要不要提示「当前显示的是内嵌预览」：RAW 走
+/// `rawler` 的 `thumbnail_image`，画出来的是相机写进文件的嵌入图，
+/// 不是全解结果，界面不能把它说成原图（`docs/24` S6）。
+pub fn is_raw(name: &str) -> bool {
+    match Path::new(name).extension().and_then(|e| e.to_str()) {
+        Some(ext) => {
+            let ext = ext.to_ascii_lowercase();
+            RAW_EXTENSIONS.iter().any(|e| *e == ext)
+        }
+        None => false,
+    }
+}
+
 /// 该文件是否在格式白名单内（按扩展名，大小写不敏感）。
 pub fn is_supported_image(path: &Path) -> bool {
     match path.extension().and_then(|e| e.to_str()) {
@@ -92,6 +110,17 @@ pub const DEFAULT_MAX_DEPTH: usize = 12;
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn raw_names_are_detected_for_the_embedded_preview_hint() {
+        for name in ["a.cr2", "b.CR3", "c.nef", "d.ARW", "e.dng", "f.raf", "g.rwl", "h.rw2"] {
+            assert!(is_raw(name), "应识别为 RAW：{name}");
+        }
+        // HEIC 走全解码，不是内嵌预览；普通格式更不是。
+        for name in ["a.heic", "b.jpg", "c.png", "noext"] {
+            assert!(!is_raw(name), "不该当成 RAW：{name}");
+        }
+    }
 
     #[test]
     fn jpeg_variants_are_supported() {

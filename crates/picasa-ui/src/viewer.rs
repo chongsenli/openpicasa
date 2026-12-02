@@ -938,6 +938,31 @@ pub fn show(
         );
     }
 
+    // ---- S6：RAW 显示的是内嵌预览，不是全解结果 ----
+    //
+    // `rawler` 走到的是 `thumbnail_image`（相机写进文件的嵌入图），
+    // 不提示就等于把预览说成原图（用户裁决 A 方案的红线）。
+    // 主图与比较图共用这条判断：比较模式右窗格也是 RAW 时同样成立，
+    // 但两个窗格各自贴一条会打架，所以比较模式下不提示，改由信息栏写格式。
+    if chrome_visible && !compare_active && picasa_core::filters::is_raw(&row.name) {
+        let text = "当前显示的是内嵌预览 · RAW 嵌入图，未做全解";
+        let font = FontId::proportional(11.5);
+        let tw = main_painter
+            .layout_no_wrap(text.to_owned(), font.clone(), theme.warn)
+            .size()
+            .x;
+        let cy = (img_rect.bottom() - 20.0).clamp(pane.top() + 20.0, pane.bottom() - 20.0);
+        let bar = Rect::from_center_size(pos2(pane.center().x, cy), vec2(tw + 26.0, 24.0));
+        main_painter.rect_filled(bar, 12.0, theme.chrome_bg);
+        main_painter.rect_stroke(
+            bar,
+            12.0,
+            Stroke::new(1.0, theme.warn),
+            egui::StrokeKind::Inside,
+        );
+        main_painter.text(bar.center(), Align2::CENTER_CENTER, text, font, theme.warn);
+    }
+
     // ---- 并排比较（VW-10）：只有第二张真的存在才画右窗格 ----
     if let Some(right) = lay.compare_pane {
         let right_ink = stage_ink(bg);
