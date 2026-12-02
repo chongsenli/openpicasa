@@ -143,6 +143,11 @@ pub struct Editor {
     /// 原图（已按 EXIF 方向摆正）。只读，永不被就地修改。
     pub src: image::RgbaImage,
     pub stack: EditStack,
+    /// 有导入还在跑（S18 OP-11 的配套：写文件的动作等索引收尾）。
+    ///
+    /// 只有「另存副本」和批量应用受它影响：它们在写盘，写在别人正在扫的目录里
+    /// 会让索引反复；标签 / 评分 / 相册不受影响（那些只动库，2026-12-02 已解禁）。
+    pub importing: bool,
     tex: Option<egui::TextureHandle>,
     tex_size: Vec2,
     /// 未编辑的原图预览（按住空格 / 并排对比用，S12）。
@@ -207,6 +212,7 @@ impl Editor {
             photo_id,
             name,
             src,
+            importing: false,
             tex: None,
             tex_size: Vec2::ZERO,
             orig_tex: None,
@@ -618,7 +624,8 @@ fn draw_topbar(
         vec2(104.0, bh),
     );
     let save = ui.interact(save_r, id.with("ed-save"), Sense::click());
-    let can = ed.stack.can_undo();
+    // 「另存副本」是写盘动作：导入还在跑时禁用（写进别人正在扫的目录会让索引反复）。
+    let can = can_write_files(ed.stack.can_undo(), ed.importing);
     let bg = if !can {
         theme.chip_bg
     } else if save.hovered() {
@@ -642,7 +649,11 @@ fn draw_topbar(
     if save.clicked() && can {
         ed.save_dialog = Some(SaveParams::default());
     }
-    save.on_hover_text("原照片不动，结果写到新文件");
+    if ed.importing {
+        save.on_hover_text("导入进行中，索引完成后可用");
+    } else {
+        save.on_hover_text("原照片不动，结果写到新文件");
+    }
 
     let reset_r = Rect::from_center_size(pos2(save_r.left() - 12.0 - 14.0, cy), Vec2::splat(28.0));
     let reset = ui.interact(reset_r, id.with("ed-reset"), Sense::click());
@@ -2961,7 +2972,7 @@ fn draw_filmstrip(
     painter: &egui::Painter,
     film: Rect,
     theme: &Theme,
-    _ed: &mut Editor,
+    ed: &mut Editor,
     photos: &[FilmPhoto],
     out: &mut EditorOutput,
 ) {
@@ -3018,13 +3029,24 @@ fn draw_filmstrip(
     }
 
     // 右侧：已选张数 + 批量
-    let label = format!("已选 {n_sel} 张 · 编辑将一起应用");
+    //
+    // 批量应用同样写盘：导入进行中禁用（与「另存副本」同一条口径），
+    // 原因只放 hover——这一行的右边只有 ~118 px，写长句会压到按钮上。
+    let font = FontId::proportional(11.0);
+    let full = format!("已选 {n_sel} 张 · 编辑将一起应用");
+    let short = format!("已选 {n_sel} 张");
+    let avail = 118.0;
+    let label = if text_width(painter, &full, &font) <= avail {
+        full
+    } else {
+        short
+    };
     txt(
         painter,
         pos2(film.right() - 14.0, film.center().y),
         Align2::RIGHT_CENTER,
         &label,
-        FontId::proportional(11.0),
+        font,
         theme.text_secondary,
     );
     if n_sel > 1 {
@@ -3038,7 +3060,9 @@ fn draw_filmstrip(
             painter,
             r,
             7.0,
-            if resp.hovered() {
+            if ed.importing {
+                theme.chip_bg
+            } else if resp.hovered() {
                 theme.sidebar_hover
             } else {
                 theme.chip_bg
@@ -3051,9 +3075,17 @@ fn draw_filmstrip(
             Align2::CENTER_CENTER,
             "应用到选中…",
             crate::theme::medium(11.0),
-            theme.text_primary,
+            if ed.importing {
+                theme.text_disabled
+            } else {
+                theme.text_primary
+            },
         );
+        if ed.importing {
+            resp.clone().on_hover_text("导入进行中，索引完成后可用");
+        }
         if resp.clicked()
+            && !ed.importing
             && let Some(dir) = rfd::FileDialog::new()
                 .set_title("把这一组调整应用到选中的照片（结果写到这个目录）")
                 .pick_folder()
@@ -3061,6 +3093,14 @@ fn draw_filmstrip(
             out.batch_dir = Some(dir);
         }
     }
+}
+
+/// 写盘动作（「另存副本」/「批量应用」）能不能点：有内容可写，且没有导入在跑。
+///
+/// 为什么和打标不一样：打标只动库（走 v9 身份骨架，2026-12-02 已解禁）；这两个
+/// 动作写文件，写进别人正在扫的目录会让索引反复，所以等索引收尾再放开。
+pub(crate) fn can_write_files(has_content: bool, importing: bool) -> bool {
+    has_content && !importing
 }
 
 // ---------------------------------------------------------------- 导出
@@ -3303,6 +3343,14 @@ const _: f32 = Metrics::SIDEBAR_DEFAULT_W;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_actions_wait_for_the_import_to_finish() {
+        // OP-11 配套：打标随时可做，但「另存副本 / 批量应用」要等索引收尾。
+        assert!(can_write_files(true, false));
+        assert!(!can_write_files(true, true), "导入进行中不该允许写盘");
+        assert!(!can_write_files(false, false), "没改动时本来也没得写");
+    }
 
     #[test]
     fn norm_rect_clamps_and_keeps_a_minimum_size() {

@@ -4417,6 +4417,11 @@ impl OpenPicasaApp {
     /// M6 P1 S9–S12：编辑台覆盖层。优先于查看器与图库。
     fn draw_editor(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
+        // 导入进行中 → 编辑台里的写盘动作置灰（另存副本 / 批量应用）。
+        let importing = self.ingest_busy();
+        if let Some(ed) = self.editor.as_mut() {
+            ed.importing = importing;
+        }
         let Some(photo_id) = self.editor.as_ref().map(|e| e.photo_id) else {
             return;
         };
@@ -6766,6 +6771,16 @@ impl OpenPicasaApp {
             self.lib.toast = Some((format!("已导入 {total} 张"), 4.0));
             self.ingest = None;
         }
+    }
+
+    /// 导入是否还在跑（S18 OP-11 配套：写盘动作等它收尾）。
+    ///
+    /// 与 `ingest_pending` 分开：收尾后的 1.6 s 里胶囊还在、但扫描已经结束，
+    /// 这时**不该**再拦着用户写文件。
+    fn ingest_busy(&self) -> bool {
+        self.ingest
+            .as_ref()
+            .is_some_and(|ing| ing.finished_at.is_none())
     }
 
     /// 还有多少张没入库（灰格数量）。
