@@ -240,6 +240,28 @@ struct SwitchImport {
     photos: i64,
 }
 
+/// S18「大包导入 · 边建边看」的界面进度。
+///
+/// 它**不参与**索引事务：只做两件事——给网格补「入库中」灰格、给底栏补一条
+/// 「已入库 N / M」。索引成不成仍由 `IndexManager` 的任务状态决定，这里失败也只是
+/// 少显示几格，不会让库进入半成品状态。
+struct Ingest {
+    /// 文件夹名（底栏文案用）。
+    name: String,
+    /// `roots.id`：拿它去数已经落库的张数。
+    root_id: Option<i64>,
+    /// 这个目录下**一共**多少张（后台线程数出来，可能比库里认的多：跳过规则不同）。
+    total: Option<u32>,
+    /// 已经落库的张数（每 300 ms 查一次库）。
+    ingested: u32,
+    /// 数总数的后台线程回传口。
+    total_rx: Receiver<u32>,
+    /// 上次查库的时刻。
+    last_query: std::time::Instant,
+    /// 什么时候认定「入库完了」（显示完进度条后自动收起来）。
+    finished_at: Option<std::time::Instant>,
+}
+
 pub struct OpenPicasaApp {
     lib: Library,
     /// 应用容器的路径（诊断/自检用；也保证「谁能写哪儿」在 UI 层只有这一份引用）
@@ -514,6 +536,8 @@ pub struct OpenPicasaApp {
     confirm_import_source: Option<i64>,
     /// M6.1：同一个目录换导入方式（索引 ⇄ 直接读文件）前等用户确认。
     switch_import: Option<SwitchImport>,
+    /// S18：正在「导入即建索引」的那一次（灰格 + 底栏进度）。
+    ingest: Option<Ingest>,
     sidebar_groups_dirty: bool,
     /// 缩略图失败项数量（角标 + 菜单文案）。
     ///
@@ -666,6 +690,7 @@ impl OpenPicasaApp {
             import_ctx_frame: 0,
             confirm_import_source: None,
             switch_import: None,
+            ingest: None,
             tags_collapsed: false,
             albums_collapsed: false,
             folder_ctx: None,
@@ -3877,6 +3902,7 @@ impl OpenPicasaApp {
                 // 卡片矩形：CentralPanel 的内边距已把它从窗口边拉开，
                 // 底栏（status）画在这块矩形的底部 32px 内。
                 let card_rect = ui.available_rect_before_wrap();
+                let placeholders = self.ingest_pending();
                 let out = grid::show(
                     ui,
                     &self.lib.photos,
@@ -3902,6 +3928,7 @@ impl OpenPicasaApp {
                         grid::empty_reason(&self.lib.search, self.lib.filter.as_ref())
                     },
                     Metrics::STATUS_H,
+                    placeholders,
                 );
                 drop(db);
 
@@ -3978,6 +4005,8 @@ impl OpenPicasaApp {
                     if out.zoom_released {
                         self.persist_zoom();
                     }
+                    // S18：底栏上沿的导入进度（只在「导入即建索引」期间出现）。
+                    self.draw_ingest_pill(ui, card_rect, &theme);
                     // M5-TB-10：底栏最右是线性滑块（22–512，step=1）。
                     // `input` 即刻改网格边长；松手才写进 `settings.grid_cell_px`。
                     //
@@ -6649,6 +6678,7 @@ impl OpenPicasaApp {
             if let Err(e) = self.lib.reload_tree() {
                 tracing::warn!(error = %e, "切换索引后刷新目录树失败");
             }
+            self.start_ingest(&dir);
             self.index.enqueue_scan(&[dir]);
             self.sidebar_groups_dirty = true;
             self.lib.toast = Some((
@@ -6657,6 +6687,152 @@ impl OpenPicasaApp {
             ));
         }
         self.reload_now = true;
+    }
+
+    /// S18：开始盯一次「导入即建索引」的进度。
+    ///
+    /// 两件事同时做：① 后台线程把这个目录的图片总数数出来（只查文件系统，
+    /// 不碰索引，数完就丢）；② 界面立刻知道「还有多少格没长出来」。
+    /// 总数为 0 或数不出来时只显示已入库张数，不显示百分比——宁可少说，不编 ETA。
+    fn start_ingest(&mut self, dir: &std::path::Path) {
+        let name = dir
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| dir.display().to_string());
+        let key = picasa_core::paths::compare_key(&dir.to_string_lossy());
+        let root_id = self
+            .lib
+            .db()
+            .ok()
+            .and_then(|db| db.roots(false).ok())
+            .and_then(|rows| {
+                rows.into_iter()
+                    .find(|r| picasa_core::paths::compare_key(&r.path) == key)
+                    .map(|r| r.id)
+            });
+        let (tx, rx) = channel();
+        let root = dir.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = tx.send(count_images_under(&root));
+        });
+        tracing::info!(dir = %dir.display(), root_id, "S18：开始记录导入进度");
+        self.ingest = Some(Ingest {
+            name,
+            root_id,
+            total: None,
+            ingested: 0,
+            total_rx: rx,
+            // 置成「已经过期」，第一帧就查一次：否则要等 300 ms 才第一次显示数字。
+            last_query: std::time::Instant::now() - std::time::Duration::from_millis(400),
+            finished_at: None,
+        });
+    }
+
+    /// 每帧推进一次导入进度（查库按 300 ms 节流，不每帧打 DB）。
+    fn tick_ingest(&mut self, ctx: &egui::Context) {
+        let Some(ing) = self.ingest.as_mut() else {
+            return;
+        };
+        // egui 是事件驱动的：扫描线程把照片写进库之后界面会静下来，
+        // 不再有帧就没有「下一帧」，进度会永远停在第一次查询的那个数上。
+        // 导入期间自己续帧（250 ms 一次，比查库的 300 ms 略密）。
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        if ing.total.is_none() {
+            match ing.total_rx.try_recv() {
+                Ok(n) => ing.total = Some(n),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => ing.total = Some(0),
+            }
+        }
+        let due = ing.finished_at.is_none() && ing.last_query.elapsed().as_millis() >= 300;
+        if due {
+            ing.last_query = std::time::Instant::now();
+            if let Some(id) = ing.root_id
+                && let Ok(db) = self.lib.db()
+                && let Ok(n) = db.photo_count_for_root(id)
+            {
+                ing.ingested = n.max(0) as u32;
+            }
+        }
+        if let (Some(total), None) = (ing.total, ing.finished_at)
+            && total > 0
+            && ing.ingested >= total
+        {
+            ing.finished_at = Some(std::time::Instant::now());
+        }
+        let finished = ing.finished_at.map(|t| t.elapsed().as_secs_f32());
+        if finished.is_some_and(|s| s >= 1.6) {
+            let total = ing.total.unwrap_or(ing.ingested);
+            self.lib.toast = Some((format!("已导入 {total} 张"), 4.0));
+            self.ingest = None;
+        }
+    }
+
+    /// 还有多少张没入库（灰格数量）。
+    fn ingest_pending(&self) -> usize {
+        match &self.ingest {
+            Some(ing) => match ing.total {
+                Some(total) => total.saturating_sub(ing.ingested) as usize,
+                None => 0,
+            },
+            None => 0,
+        }
+    }
+
+    /// 底栏上沿的导入进度胶囊：`正在导入 X · 已入库 N / M` + 细进度条。
+    fn draw_ingest_pill(&self, ui: &egui::Ui, card: egui::Rect, theme: &Theme) {
+        let Some(ing) = self.ingest.as_ref() else {
+            return;
+        };
+        let label = ingest_label(&ing.name, ing.ingested, ing.total);
+        let pct = ingest_percent(ing.ingested, ing.total);
+        let h = 34.0;
+        let w = 360.0;
+        let pill = egui::Rect::from_min_size(
+            egui::pos2(
+                card.left() + 12.0,
+                card.bottom() - Metrics::STATUS_H - h - 18.0,
+            ),
+            egui::vec2(w, h),
+        );
+        let p = ui.painter();
+        p.rect_filled(pill, 10.0, theme.menu_bg);
+        p.rect_stroke(
+            pill,
+            10.0,
+            egui::Stroke::new(1.0, theme.hairline),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            egui::pos2(pill.left() + 10.0, pill.top() + 7.0),
+            egui::Align2::LEFT_TOP,
+            crate::grid::ellipsize(&label, 40),
+            egui::FontId::proportional(11.0),
+            theme.text_primary,
+        );
+        // 进度条：总张数未知时画成不定式的浅色轨道（不假装知道百分比）。
+        let track = egui::Rect::from_min_size(
+            egui::pos2(pill.left() + 10.0, pill.bottom() - 11.0),
+            egui::vec2(w - 20.0, 3.0),
+        );
+        p.rect_filled(track, 1.5, theme.track_bg);
+        let fill = pct.map(|v| v).unwrap_or(0.25);
+        if fill > 0.0 {
+            p.rect_filled(
+                egui::Rect::from_min_size(track.min, egui::vec2(track.width() * fill, 3.0)),
+                1.5,
+                theme.selected,
+            );
+        }
+        if let Some(v) = pct {
+            p.text(
+                egui::pos2(pill.right() - 10.0, pill.top() + 7.0),
+                egui::Align2::RIGHT_TOP,
+                format!("{}%", (v * 100.0).round() as i32),
+                egui::FontId::proportional(11.0),
+                theme.text_secondary,
+            );
+        }
     }
 
     /// `add_folder_choice` 对话框确认后真正登记 root（先索引 / 直接读文件二选一）。
@@ -6695,6 +6871,7 @@ impl OpenPicasaApp {
                     self.lib.toast = Some(("已在图库里，正在打开".into(), 3.0));
                 } else {
                     self.lib.toast = Some(("这个文件夹已经在图库里，正在重新索引".into(), 3.0));
+                    self.start_ingest(&dir);
                     self.index.enqueue_scan(&[dir]);
                 }
                 return;
@@ -6761,6 +6938,7 @@ impl OpenPicasaApp {
         // 新关注文件夹 = **新批次**，且只索引它（不重扫已有文件夹）：
         // 重扫全部会让已完成的任务重新排队，进度条凭空回到 0（`04` §1.2.1）。
         if !direct {
+            self.start_ingest(&dir);
             self.index.enqueue_scan(&[dir]);
         }
     }
@@ -6871,6 +7049,7 @@ impl eframe::App for OpenPicasaApp {
         frame.set_traffic_lights_position(&ctx, egui::Rangef::new(0.0, title_band), 14.0);
 
         self.pump_events(&ctx);
+        self.tick_ingest(&ctx);
         // M6.1：任何「离开直读」的路径（索引文件夹 / 顶栏换视图 / 面包屑…）
         // 都在这里兜底清状态；`set_view` 一清 `direct_root` 这笔账就成立。
         self.leave_direct_mode();
@@ -7379,12 +7558,58 @@ mod m5r5_tests {
     }
 }
 
+/// 数一个目录下能当照片的文件总数（S18 进度用；只读文件系统，不碰索引）。
+///
+/// 跳过规则与扫描器保持一致（隐藏目录、系统垃圾目录），否则总数会虚高、
+/// 进度条永远到不了 100%。
+/// 导入进度的文案（纯函数，便于测试）：总数未知时只说「已入库 N」，不编百分比。
+fn ingest_label(name: &str, ingested: u32, total: Option<u32>) -> String {
+    match total.filter(|t| *t > 0) {
+        Some(t) => format!("正在导入 {name} · 已入库 {} / {t}", ingested.min(t)),
+        None => format!("正在导入 {name} · 已入库 {ingested}"),
+    }
+}
+
+/// 导入进度百分比：总数未知或为 0 时返回 `None`（界面画不定式细条，不假装知道）。
+fn ingest_percent(ingested: u32, total: Option<u32>) -> Option<f32> {
+    total
+        .filter(|t| *t > 0)
+        .map(|t| (ingested as f32 / t as f32).clamp(0.0, 1.0))
+}
+
+fn count_images_under(dir: &std::path::Path) -> u32 {
+    let mut n = 0u32;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                let skip = p
+                    .file_name()
+                    .map(|s| picasa_core::filters::should_skip_dir(&s.to_string_lossy()))
+                    .unwrap_or(true);
+                if !skip {
+                    stack.push(p);
+                }
+            } else if picasa_core::filters::is_supported_image(&p) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 #[cfg(test)]
 mod m4_tests {
     use super::album_id_by_name;
     use super::context_menu_open_frame_exempt;
     use super::new_item_name_valid;
     use super::tag_tri_key;
+    use super::{ingest_label, ingest_percent};
     use std::collections::HashMap;
 
     #[test]
@@ -7449,6 +7674,29 @@ mod m4_tests {
 
     /// M6.1：同一个目录已经以另一种方式导入时必须先问——悄悄切换会让两种模式
     /// 同时生效（索引 40 张 + 直读 40 张，网格重复、树里两份）。
+    #[test]
+    fn ingest_label_hides_the_total_when_it_is_not_known_yet() {
+        assert_eq!(
+            ingest_label("pap.er", 12, None),
+            "正在导入 pap.er · 已入库 12"
+        );
+        assert_eq!(
+            ingest_label("pap.er", 0, Some(0)),
+            "正在导入 pap.er · 已入库 0"
+        );
+    }
+
+    #[test]
+    fn ingest_label_and_percent_clamp_to_the_total() {
+        assert_eq!(
+            ingest_label("2026 春", 1300, Some(1204)),
+            "正在导入 2026 春 · 已入库 1204 / 1204"
+        );
+        assert_eq!(ingest_percent(1300, Some(1204)), Some(1.0));
+        assert_eq!(ingest_percent(602, Some(1204)), Some(0.5));
+        assert_eq!(ingest_percent(3, None), None);
+    }
+
     #[test]
     fn import_mode_conflict_only_when_the_other_mode_is_in_use() {
         use super::OpenPicasaApp;

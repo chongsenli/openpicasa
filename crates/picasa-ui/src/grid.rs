@@ -1059,6 +1059,9 @@ pub fn show(
     // 卡片底部留给状态栏的高度（原型 `div.status` 在卡片**内部**）。
     // 0 = 状态栏不在卡片里（旧行为）。
     status_inset: f32,
+    // S18「边建边看」：还有多少张**没入库**。> 0 时在末尾补灰格写「入库中」。
+    // 只在方格模式画（瀑布流的格子高度是照片比例决定的，占位没有意义）。
+    placeholders: usize,
 ) -> GridOutput {
     let mut out = GridOutput {
         clicked: None,
@@ -1174,6 +1177,26 @@ pub fn show(
     // 闭包内逐帧并入，故 temp 写回统一挪到帧尾（见 `area.show_viewport` 之后）。
     let mut drag_snapshot = drag;
 
+    if photos.is_empty() && placeholders > 0 && mode == ViewMode::Grid {
+        // S18：一张都还没入库，但已经知道总数——先摆灰格，别让用户对着
+        // 「这里还没有照片」等索引（设计稿要求「禁止整屏 spinner」）。
+        ui.ctx().memory_mut(|m| {
+            if released {
+                m.data.remove_temp::<MarqueeDrag>(drag_id);
+            }
+        });
+        let painter = ui.painter_at(full);
+        paint_ingest_placeholders(
+            &painter,
+            full,
+            theme,
+            cell_px,
+            placeholders,
+            "正在入库，照片会一张张长出来",
+        );
+        return out;
+    }
+
     if photos.is_empty() {
         // 无照片时也要维护拖拽 temp 的生命周期，避免起手状态滞留到下一帧。
         ui.ctx().memory_mut(|m| {
@@ -1221,7 +1244,20 @@ pub fn show(
         }
         set
     };
-    out.total_h = layout.total_h;
+    // S18：入库中的灰格接在最后一组之后（同一套列宽/行高），内容高度跟着加，
+    // 否则它们落在滚动内容之外、滚不到也看不见。
+    let ph_n = if mode == ViewMode::Grid {
+        placeholders.min(480)
+    } else {
+        0
+    };
+    let ph_rows = if ph_n > 0 {
+        ph_n.div_ceil(layout.cols.max(1))
+    } else {
+        0
+    };
+    let ph_h = ph_rows as f32 * (layout.cell_h + Metrics::CELL_GAP_Y);
+    out.total_h = layout.total_h + ph_h;
     // 布局体检：栅格列数/单元格尺寸是「界面还原」最容易出错的地方，
     // 出问题时（比如列数恒为 1）靠肉眼从截图反推很不可靠，这里直接给出数值。
     tracing::debug!(
@@ -1284,7 +1320,7 @@ pub fn show(
             ui.set_width(layout.content_w);
             ui.set_height(layout.total_h);
         } else {
-            ui.set_height(layout.total_h);
+            ui.set_height(layout.total_h + ph_h);
         }
         let origin = ui.max_rect().left_top();
         let clip = ui.clip_rect();
@@ -1686,6 +1722,26 @@ pub fn show(
                     font,
                     theme.text_primary,
                 );
+            }
+        }
+
+        // ---- S18「边建边看」：还没入库的灰格，接在最后一组之后 ----
+        //
+        // 画的顺序上放在吸顶分组头之前：吸顶头是最后画的，盖住灰格才对。
+        if ph_n > 0 {
+            let cols = layout.cols.max(1);
+            let start_y = layout.total_h - Metrics::GRID_PAD + Metrics::CELL_GAP_Y;
+            for k in 0..ph_n {
+                let row = k / cols;
+                let col = k % cols;
+                let x = Metrics::GRID_PAD + col as f32 * (layout.cell + Metrics::CELL_GAP);
+                let y = start_y + row as f32 * (layout.cell_h + Metrics::CELL_GAP_Y);
+                let r = Rect::from_min_size(pos2(x, y), vec2(layout.cell, layout.img_slot_h))
+                    .translate(origin.to_vec2());
+                if !r.intersects(clip) {
+                    continue;
+                }
+                paint_placeholder_cell(&painter, r, theme, themed_thumb_radius(theme, layout.cell));
             }
         }
 
@@ -2327,6 +2383,79 @@ fn empty_grid_lines(reason: EmptyReason) -> (&'static str, &'static str) {
 }
 
 /// 画空态。返回 `true` 表示用户点了「清除全部筛选」（仅 [`EmptyReason::NoMatches`]）。
+/// S18 的「入库中」灰格：斜纹 + 「入库中」，格子太小就不写字（会挤成一团）。
+fn paint_placeholder_cell(painter: &egui::Painter, r: Rect, theme: &Theme, radius: f32) {
+    painter.rect_filled(r, radius, theme.placeholder_bg);
+    // 45° 斜纹：从左上往右下画长斜线，再裁到格子内（圆角处不会漏出去）。
+    // 注意别用 `Color32::gamma_multiply`：它连 alpha 一起乘，斜纹会变成半透明
+    // 叠在底色上（实测几乎看不见）。这里只压 RGB、alpha 保持 255。
+    let bg = theme.placeholder_bg;
+    let dim = |c: u8| (u32::from(c) * 74 / 100) as u8;
+    let stroke = Stroke::new(
+        1.0,
+        egui::Color32::from_rgba_unmultiplied(dim(bg.r()), dim(bg.g()), dim(bg.b()), 255),
+    );
+    let p = painter.with_clip_rect(r.shrink(radius * 0.55).intersect(painter.clip_rect()));
+    let diag = r.height();
+    let mut x = r.left() - diag;
+    while x < r.right() {
+        p.line_segment([pos2(x, r.top()), pos2(x + diag, r.bottom())], stroke);
+        x += 8.0;
+    }
+    if r.width() >= 92.0 && r.height() >= 64.0 {
+        painter.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            "入库中",
+            FontId::proportional(11.5),
+            theme.text_secondary,
+        );
+    }
+}
+
+/// 一张都还没入库时的占位网格（S18：不要整屏 spinner）。
+fn paint_ingest_placeholders(
+    painter: &egui::Painter,
+    full: Rect,
+    theme: &Theme,
+    cell_px: f32,
+    count: usize,
+    hint: &str,
+) {
+    let cell = cell_px.clamp(48.0, 512.0);
+    let gap = Metrics::CELL_GAP;
+    let cols = (((full.width() - Metrics::GRID_PAD * 2.0) / (cell + gap)).floor() as usize).max(1);
+    let n = count.min(cols * 4);
+    let radius = themed_thumb_radius(theme, cell);
+    // 提示做顶部横幅（设计稿 S18 的「[渐进预览] …」那一行），格子整体下移，
+    // 否则说明文字会掉到底栏进度胶囊底下——两个都贴底，必然打架。
+    let banner_h = 24.0;
+    painter.text(
+        pos2(
+            full.left() + Metrics::GRID_PAD,
+            full.top() + Metrics::GRID_PAD,
+        ),
+        Align2::LEFT_TOP,
+        hint,
+        FontId::proportional(11.5),
+        theme.text_secondary,
+    );
+    for k in 0..n {
+        let row = k / cols;
+        let col = k % cols;
+        let r = Rect::from_min_size(
+            pos2(
+                full.left() + Metrics::GRID_PAD + col as f32 * (cell + gap),
+                full.top() + Metrics::GRID_PAD + banner_h + row as f32 * (cell + gap),
+            ),
+            vec2(cell, cell),
+        );
+        if r.intersects(full) {
+            paint_placeholder_cell(painter, r, theme, radius);
+        }
+    }
+}
+
 fn draw_empty_state(
     ui: &mut Ui,
     full: Rect,

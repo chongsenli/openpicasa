@@ -394,7 +394,7 @@ impl Theme {
             text_disabled: rgb(s.faint),
             header_text: if dark { rgb(s.muted) } else { rgb(s.ink) },
             status_text: rgb(s.muted),
-            tree_text: if dark { rgb(0xb8) } else { rgb(0x3f3f46) },
+            tree_text: if dark { rgb(0xB8B8B8) } else { rgb(0x3f3f46) },
             viewer_bg: if dark {
                 Color32::from_rgb(0x1A, 0x1A, 0x1A)
             } else {
@@ -421,7 +421,7 @@ impl Theme {
             danger: rgb(s.danger),
             ok: rgb(s.ok),
             overlay_bg: rgb(s.card),
-            placeholder_bg: if dark { rgb(0x23) } else { rgb(0xE4) },
+            placeholder_bg: if dark { rgb(0x232323) } else { rgb(0xE4E4E4) },
             header_top: rgb(s.well),
             header_bottom: rgb(s.well),
             header_border: separator,
@@ -433,7 +433,7 @@ impl Theme {
                 Color32::from_rgba_premultiplied(0, 0, 0, 0x14)
             },
             seg_bg: rgb(s.track),
-            seg_active: if dark { rgb(0x2a) } else { Color32::WHITE },
+            seg_active: if dark { rgb(0x2A2A2A) } else { Color32::WHITE },
             toolbar_icon: if dark {
                 Color32::from_rgb(0xD4, 0xD4, 0xD4)
             } else {
