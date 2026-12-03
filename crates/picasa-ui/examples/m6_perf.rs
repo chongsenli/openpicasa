@@ -4,6 +4,7 @@
 //! ```text
 //! cargo run --release -p picasa-ui --example m6_perf
 //! cargo run --release -p picasa-ui --example m6_perf -- --photos 20 --rows 50000
+//! cargo run --release -p picasa-ui --example m6_perf -- --dir ~/Pictures/pap.er
 //! ```
 //!
 //! ## 它测什么、不测什么
@@ -16,6 +17,9 @@
 //! | 缩略图解码 → 256 px | 网络/移动硬盘的真实延迟 |
 //! | 查看器「适应窗口」解码 → 1400 px | 窗口系统合成 |
 //! | 编辑台预览（5 条指令 → 1400 px） | 拖滑杆时的整帧预算 |
+//!
+//! `--dir` 走真实照片目录（HEIC / JPEG 混着都行），只测「探测宽高 → 缩略图 → 适应窗口」
+//! 这一段，用来补合成 JPEG 覆盖不到的格式。**不写任何文件**。
 //!
 //! 冷启动与翻页的端到端数字来自应用自身的 `OPENPICASA_PERF=1` 日志
 //! （`首帧` / `首图` 两行），见 `docs/25-M6-性能基线.md`。
@@ -35,13 +39,20 @@ use picasa_ui::grid::GridLayout;
 fn main() {
     let mut photos = 20usize;
     let mut rows = 50_000usize;
+    let mut real_dir: Option<std::path::PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--photos" => photos = args.next().and_then(|v| v.parse().ok()).unwrap_or(photos),
             "--rows" => rows = args.next().and_then(|v| v.parse().ok()).unwrap_or(rows),
+            "--dir" => real_dir = args.next().map(std::path::PathBuf::from),
             _ => {}
         }
+    }
+
+    if let Some(d) = real_dir {
+        bench_dir(&d, photos);
+        return;
     }
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -206,4 +217,77 @@ fn make_jpegs(dir: &std::path::Path, n: usize) -> Vec<std::path::PathBuf> {
         out.push(path);
     }
     out
+}
+
+/// `--dir`：对真实目录里的前 `n` 张图测三段纯 CPU 代价。
+///
+/// 只读文件、不写任何东西；解码失败（畸形/不支持）会被跳过并计数，
+/// 不让一张坏图把整轮基线带偏。
+fn bench_dir(dir: &std::path::Path, n: usize) {
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .expect("读目录")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            matches!(
+                ext.as_str(),
+                "jpg" | "jpeg" | "png" | "heic" | "heif" | "avif"
+            )
+        })
+        .collect();
+    files.sort();
+    files.truncate(n);
+    println!("| 指标 | 值 | 说明 |");
+    println!("| --- | --- | --- |");
+    println!(
+        "| 样本 | {} 张（{}） | 真实文件，只读 |",
+        files.len(),
+        dir.display()
+    );
+
+    let mut probe = Vec::new();
+    let mut thumb = Vec::new();
+    let mut view = Vec::new();
+    let mut failed = 0usize;
+    for path in &files {
+        let t = Instant::now();
+        let _ = picasa_imaging::probe_dims_cheap(path);
+        probe.push(t.elapsed().as_secs_f64() * 1000.0);
+
+        let t = Instant::now();
+        match picasa_imaging::thumb_from_file(path, 256) {
+            Ok((b, w, h)) => {
+                assert!(b.len() > 100 && w > 0 && h > 0);
+                thumb.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            Err(_) => failed += 1,
+        }
+
+        let t = Instant::now();
+        if let Ok(img) = picasa_imaging::decode_oriented(path) {
+            let _ = render_preview(&img, &[], 1400);
+            view.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    println!(
+        "| 探测宽高（廉价路径） | p50 {:.2} ms / p95 {:.2} ms | 只读文件头；HEIC 不解全图 |",
+        percentile(&mut probe, 0.50),
+        percentile(&mut probe, 0.95)
+    );
+    println!(
+        "| 缩略图 → 256 | p50 {:.1} ms / p95 {:.1} ms | {} 张成功 / {} 张失败 |",
+        percentile(&mut thumb, 0.50),
+        percentile(&mut thumb, 0.95),
+        thumb.len(),
+        failed
+    );
+    println!(
+        "| 查看器 → 1400 | p50 {:.1} ms / p95 {:.1} ms | 全解 + 缩放，未命中预取时的代价 |",
+        percentile(&mut view, 0.50),
+        percentile(&mut view, 0.95)
+    );
 }

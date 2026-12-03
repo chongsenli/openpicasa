@@ -51,6 +51,28 @@ pub(crate) const FS_PARENT_ROW_ID: i64 = -1_000_000_000;
 const MAX_TEX_EDGE: u32 = 16_384;
 const MAX_TEX_PIXELS: u64 = 64 * 1024 * 1024;
 
+/// 一帧里给纹理留的实际长边上限：取「理论口径」与「本机 GPU 上限」的较小值。
+///
+/// `MAX_TEX_EDGE` 是 64 MP 口径的理论上限，但真实设备常更小——M1 的 wgpu
+/// 报 `max_texture_side = 8192`，超过它的 `create_texture` 是**直接 panic**，
+/// 不是「画得慢」。用户照片宽 8256（1850 万像素的 HEIC）就撞上过。
+fn tex_edge_limit(ctx: &egui::Context) -> u32 {
+    let device = ctx.input(|i| i.max_texture_side) as u32;
+    device.min(MAX_TEX_EDGE).max(1)
+}
+
+/// 把一张 `w×h` 的图压进 `edge` 长边需要缩放多少（1.0 = 不用缩）。
+///
+/// 抽成纯函数是为了能断言「8256 宽 → 8192」这类边界，不依赖 GPU。
+fn tex_fit_scale(w: u32, h: u32, edge: u32) -> f32 {
+    let long = w.max(h).max(1);
+    if long <= edge {
+        1.0
+    } else {
+        edge as f32 / long as f32
+    }
+}
+
 /// M6 直读后台扫描的流式回报。
 ///
 /// 大目录全树递归要好几秒，必须边扫边送：`Batch` 是增量，
@@ -271,6 +293,10 @@ pub struct OpenPicasaApp {
     /// `OPENPICASA_PERF=1` 时的启动打点（只打一次）：首帧 / 首图。
     perf_first_frame: bool,
     perf_first_photo: bool,
+    /// `OPENPICASA_PERF=1` 时的翻页打点：`(照片 id, 发起时刻)`，落地后清空。
+    page_watch: Option<(i64, std::time::Instant)>,
+    /// 翻页样本（毫秒），每 20 个打一行 p50/p95。
+    page_samples: Vec<f32>,
     /// M6 P1 S14：幻灯片下一张的推进时刻（egui time，秒）。`0` = 还没起表。
     slideshow_next_at: f64,
     /// M6 P1 S9–S12：照片编辑台（打开时覆盖整个窗口）。
@@ -665,6 +691,8 @@ impl OpenPicasaApp {
             viewer_prefetch_pending: Default::default(),
             perf_first_frame: false,
             perf_first_photo: false,
+            page_watch: None,
+            page_samples: Vec::new(),
             slideshow_next_at: 0.0,
             editor: None,
             direct_loaded_root: None,
@@ -3311,6 +3339,7 @@ impl OpenPicasaApp {
         if let Some(v) = self.viewer.as_mut() {
             v.jump_to(next);
         }
+        self.note_page_request(next);
         self.lib.click_select(next, false, false);
         self.ensure_viewer_image(ctx);
     }
@@ -3405,9 +3434,10 @@ impl OpenPicasaApp {
         };
         if let Some(img) = image::RgbaImage::from_raw(w, h, rgba) {
             let pixels = w as u64 * h as u64;
-            let over = w > MAX_TEX_EDGE || h > MAX_TEX_EDGE || pixels > MAX_TEX_PIXELS;
+            let edge = tex_edge_limit(ctx);
+            let over = w > edge || h > edge || pixels > MAX_TEX_PIXELS;
             let (tex_img, scale) = if over {
-                let s = (MAX_TEX_EDGE as f64 / w.max(h) as f64)
+                let s = (tex_fit_scale(w, h, edge) as f64)
                     .min(((MAX_TEX_PIXELS as f64) / pixels as f64).sqrt())
                     .clamp(0.0, 1.0);
                 let nw = ((w as f64 * s).round() as u32).max(1);
@@ -4689,6 +4719,7 @@ impl OpenPicasaApp {
                 ui.ctx().memory(|m| m.focused()).is_none(),
                 &film_thumbs,
             );
+            self.note_page_landed();
             match action {
                 Some(ViewerAction::Close) => self.close_viewer(),
                 Some(ViewerAction::Reveal) => self.reveal_selected(),
@@ -4777,6 +4808,48 @@ impl OpenPicasaApp {
         }
     }
 
+    /// `OPENPICASA_PERF=1`：记下一次翻页的起点。关着时是空操作。
+    fn note_page_request(&mut self, index: usize) {
+        if !picasa_core::perf::perf_enabled() {
+            return;
+        }
+        if let Some(p) = self.lib.photos.get(index) {
+            self.page_watch = Some((p.id, std::time::Instant::now()));
+        }
+    }
+
+    /// `OPENPICASA_PERF=1`：本帧新照片已经「有东西可画」就把这次翻页记成样本。
+    ///
+    /// 判据是 `loaded_id`（大图到了）或 `preview`（T0 顶上）——两者之一就说明
+    /// 用户眼前不再是上一张的残留，而是这张的画面。
+    fn note_page_landed(&mut self) {
+        let Some((pid, t0)) = self.page_watch else {
+            return;
+        };
+        let Some(v) = self.viewer.as_ref() else {
+            self.page_watch = None;
+            return;
+        };
+        if v.loaded_id != Some(pid) && v.preview.is_none() {
+            return;
+        }
+        self.page_watch = None;
+        let ms = t0.elapsed().as_secs_f64() as f32 * 1000.0;
+        self.page_samples.push(ms);
+        if self.page_samples.len() % 20 == 0 {
+            let mut s = self.page_samples.clone();
+            s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let p50 = s[s.len() / 2];
+            let p95 = s[((s.len() as f32 * 0.95) as usize).min(s.len() - 1)];
+            tracing::info!(
+                n = s.len(),
+                p50 = p50.round(),
+                p95 = p95.round(),
+                "性能：翻页"
+            );
+        }
+    }
+
     /// 胶片条 / 程序接口：跳到序列第 `index` 张（越界忽略）。
     fn jump_viewer_to(&mut self, ctx: &egui::Context, index: usize) {
         if index >= self.lib.photos.len() {
@@ -4789,6 +4862,7 @@ impl OpenPicasaApp {
             return;
         }
         v.jump_to(index);
+        self.note_page_request(index);
         self.lib.click_select(index, false, false);
         self.ensure_viewer_image(ctx);
     }
@@ -7731,6 +7805,15 @@ fn count_images_under(dir: &std::path::Path) -> u32 {
 
 #[cfg(test)]
 mod m4_tests {
+
+    /// 纹理上限必须跟着设备走：M1 的 wgpu 只给 8192，8256 宽的照片直接 panic。
+    #[test]
+    fn tex_fit_scale_respects_the_device_limit() {
+        assert_eq!(super::tex_fit_scale(4000, 3000, 8192), 1.0);
+        let s = super::tex_fit_scale(8256, 5504, 8192);
+        assert!(s < 1.0 && s > 0.9, "8256 → 8192 应缩到 0.992 左右：{s}");
+        assert_eq!(super::tex_fit_scale(16384, 100, 8192), 0.5);
+    }
     use super::album_id_by_name;
     use super::context_menu_open_frame_exempt;
     use super::new_item_name_valid;
