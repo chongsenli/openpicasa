@@ -268,6 +268,9 @@ pub struct OpenPicasaApp {
     paths: AppPaths,
     theme: Theme,
 
+    /// `OPENPICASA_PERF=1` 时的启动打点（只打一次）：首帧 / 首图。
+    perf_first_frame: bool,
+    perf_first_photo: bool,
     /// M6 P1 S14：幻灯片下一张的推进时刻（egui time，秒）。`0` = 还没起表。
     slideshow_next_at: f64,
     /// M6 P1 S9–S12：照片编辑台（打开时覆盖整个窗口）。
@@ -660,6 +663,8 @@ impl OpenPicasaApp {
             direct_tree: None,
             viewer_prefetch: Vec::new(),
             viewer_prefetch_pending: Default::default(),
+            perf_first_frame: false,
+            perf_first_photo: false,
             slideshow_next_at: 0.0,
             editor: None,
             direct_loaded_root: None,
@@ -2781,6 +2786,18 @@ impl OpenPicasaApp {
                 } => {
                     self.cache.insert_jpeg(photo_id, jpeg);
                     self.note_thumb_dims(photo_id, w, h);
+                    if !self.perf_first_photo {
+                        self.perf_first_photo = true;
+                        if picasa_core::perf::perf_enabled()
+                            && let Some(ms) = picasa_core::perf::since_start_ms()
+                        {
+                            tracing::info!(
+                                ms = ms.round() as u64,
+                                photo_id,
+                                "性能：首张缩略图就绪"
+                            );
+                        }
+                    }
                 }
                 CoreEvent::ThumbFailed { photo_id, reason } => {
                     if reason == picasa_imaging::CLOUD_ONLY_REASON {
@@ -3957,6 +3974,20 @@ impl OpenPicasaApp {
                     Metrics::STATUS_H,
                     placeholders,
                 );
+                // `OPENPICASA_PERF=1`：首张缩略图**真正上屏**的时刻。
+                // 比「首帧」更接近用户感知——窗口出来了但满屏格子，不算看到照片。
+                if !self.perf_first_photo && self.cache.len() > 0 {
+                    self.perf_first_photo = true;
+                    if picasa_core::perf::perf_enabled()
+                        && let Some(ms) = picasa_core::perf::since_start_ms()
+                    {
+                        tracing::info!(
+                            ms = ms.round() as u64,
+                            thumbs = self.cache.len(),
+                            "性能：首图上屏"
+                        );
+                    }
+                }
                 drop(db);
 
                 // ---- 底栏画在**卡片内部**（原型 `div.status`：宽 = 卡片宽、高 32、
@@ -7113,6 +7144,20 @@ fn load_zoom_setting(lib: &Library) -> Option<f32> {
 
 impl eframe::App for OpenPicasaApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // `OPENPICASA_PERF=1`：冷启动打点。首帧 = 窗口已能画、首屏数据已装；
+        // 它不包含「窗口服务器何时把这一帧合成上屏」，所以读数是**下界**。
+        if !self.perf_first_frame {
+            self.perf_first_frame = true;
+            if picasa_core::perf::perf_enabled()
+                && let Some(ms) = picasa_core::perf::since_start_ms()
+            {
+                tracing::info!(
+                    ms = ms.round() as u64,
+                    photos = self.lib.photos.len(),
+                    "性能：首帧"
+                );
+            }
+        }
         let ctx = ui.ctx().clone();
         self.sync_theme(&ctx);
 

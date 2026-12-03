@@ -56,6 +56,28 @@ const FRAME_STATS_CAP: usize = 8192;
 /// 审计环形缓冲容量（附录 A：200 条）。
 const AUDIT_CAP: usize = 200;
 
+// ---------------------------------------------------------------- 启动锚点
+
+/// 性能日志开关：`OPENPICASA_PERF=1` 时在启动路径上打「首帧 / 首图 / 首屏」。
+///
+/// 为什么挂在环境变量上而不是常开：这三条日志每帧只花一次，但日志文件是
+/// 用户可见的产物；没有人在测性能时，不该往日志里塞这种机器数字。
+pub fn perf_enabled() -> bool {
+    std::env::var_os("OPENPICASA_PERF").is_some()
+}
+
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// 记下进程启动锚点（`run()` 最开头调一次；重复调用无副作用）。
+pub fn mark_start() {
+    let _ = START.get_or_init(std::time::Instant::now);
+}
+
+/// 距启动多少毫秒（`None` = 还没 `mark_start`）。
+pub fn since_start_ms() -> Option<f64> {
+    START.get().map(|t| t.elapsed().as_secs_f64() * 1000.0)
+}
+
 // ---------------------------------------------------------------- FrameBudget
 
 /// 一帧能干多少活。每帧开头 [`FrameBudget::begin_frame`] 重置，

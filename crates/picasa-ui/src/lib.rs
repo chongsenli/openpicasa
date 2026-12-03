@@ -50,6 +50,7 @@ pub use app::OpenPicasaApp;
 
 /// 应用入口（`main.rs` 只调这个，方便以后加第二个二进制做诊断）。
 pub fn run() -> eframe::Result {
+    picasa_core::perf::mark_start();
     let paths = picasa_core::AppPaths::resolve();
     if let Err(e) = paths.ensure() {
         // 容器建不出来是**真致命**：没有地方放索引，只能用系统日志说明原因后退出。
