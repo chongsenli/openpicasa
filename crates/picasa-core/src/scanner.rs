@@ -58,6 +58,20 @@ pub enum CoreEvent {
         photos: u64,
         current: String,
     },
+    /// 一个根扫完了，但**有东西没读成**（OP-12：部分成功就发布）。
+    ///
+    /// 发布口径：能读的照片照常入库、照常显示；读不了的目录/文件不阻塞整包，
+    /// 只做两件事——记一笔（这条事件）和让用户能重扫（重新扫这个根是增量的，
+    /// 已入库的目录走 L1 缓存，代价很小）。
+    ///
+    /// `denied` = 连目录都列不了的个数；`unreadable` = 文件 stat 失败的个数。
+    /// `sample` 是最多 8 条路径，给 hover 用——不列全量，免得事件变成几 MB。
+    ScanIssues {
+        root: String,
+        denied: u64,
+        unreadable: u64,
+        sample: Vec<String>,
+    },
     /// 队列排空
     ScanFinished {
         dirs: u64,
@@ -1230,6 +1244,8 @@ fn walk_and_store(
     // 移动硬盘上「遍历完再写」等于让用户盯着一片空白等几十分钟——他要的是
     // 「索引在后台跑，主界面随时能看」。
     let mut denied = 0u64;
+    let mut unreadable = 0u64;
+    let mut sample: Vec<String> = Vec::new();
     let mut last_report = Instant::now();
 
     for (idx, dir) in dirs.iter().enumerate() {
@@ -1260,6 +1276,9 @@ fn walk_and_store(
 
         let Ok(rd) = std::fs::read_dir(dir) else {
             denied += 1;
+            if sample.len() < 8 {
+                sample.push(dir.display().to_string());
+            }
             continue;
         };
 
@@ -1296,6 +1315,11 @@ fn walk_and_store(
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
+                // 目录项在、stat 不过：权限或坏链。不静默，计入「读不了」。
+                unreadable += 1;
+                if sample.len() < 8 {
+                    sample.push(path.display().to_string());
+                }
                 continue;
             };
             // 目录项在、本地没有字节：云占位符。判断只看元数据里的 SF_DATALESS 位，
@@ -1508,6 +1532,12 @@ fn walk_and_store(
     inner.board.note_discovered(key, *discovered);
 
     if *discovered == 0 && denied > 0 {
+        let _ = inner.tx.send(CoreEvent::ScanIssues {
+            root: root.display().to_string(),
+            denied,
+            unreadable,
+            sample: sample.clone(),
+        });
         inner
             .board
             .mark_unreachable(key, "无权限访问该目录（系统未授权或权限被收回）");
@@ -1524,6 +1554,21 @@ fn walk_and_store(
             Ok((created, linked)) => tracing::debug!(created, linked, "文件夹层级已刷新"),
             Err(e) => tracing::warn!(error = %e, "刷新文件夹层级失败"),
         }
+    }
+    // OP-12：整包不回滚，但**不许静默**。能读的已经落库，这里把「哪些没读成」报上去。
+    if denied > 0 || unreadable > 0 {
+        tracing::warn!(
+            root = %root.display(),
+            denied,
+            unreadable,
+            "扫描部分失败：已发布能读的部分"
+        );
+        let _ = inner.tx.send(CoreEvent::ScanIssues {
+            root: root.display().to_string(),
+            denied,
+            unreadable,
+            sample,
+        });
     }
     Ok(Some(root_id))
 }
@@ -2058,6 +2103,50 @@ mod tests {
             }
         }
         false
+    }
+
+
+    #[test]
+    #[cfg(unix)]
+    fn partial_scan_publishes_what_it_can_and_reports_the_rest() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_jpeg(&root.join("ok.jpg"), 40, 30);
+        let secret = root.join("secret");
+        std::fs::create_dir_all(&secret).unwrap();
+        write_jpeg(&secret.join("hidden.jpg"), 20, 20);
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // root 跑测试（CI 容器）时 chmod 挡不住，这条用例就跳过——它测的是
+        // 「列不了目录时怎么记账」，不是 chmod 本身。
+        if std::fs::read_dir(&secret).is_ok() {
+            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o755)).ok();
+            return;
+        }
+
+        let db = Arc::new(Mutex::new(Db::open_in_memory().unwrap()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (handle, _board) = spawn_scan_with_board(db.clone(), vec![root.to_path_buf()], tx);
+
+        let mut issues = None;
+        loop {
+            match rx.recv_timeout(Duration::from_secs(30)) {
+                Ok(CoreEvent::ScanIssues {
+                    denied, unreadable, ..
+                }) => issues = Some((denied, unreadable)),
+                Ok(CoreEvent::ScanFinished { .. }) => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        drop(handle);
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o755)).ok();
+
+        let (denied, _unreadable) = issues.expect("列不了的子目录必须上报");
+        assert!(denied >= 1, "denied 至少 1，实际 {denied}");
+        // 能读的那张照常入库：部分失败不等于整包回滚。
+        let guard = db.lock().unwrap();
+        assert_eq!(guard.total_photos().unwrap(), 1, "能读的照片要照常发布");
     }
 
     // ---------- M4.3 IDX-17：失败分类与失败条目相对路径 ----------

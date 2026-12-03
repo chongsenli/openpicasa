@@ -18,7 +18,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 authors = ["OpenPicasa contributors"]
-repository = "https://github.com/chongsenli/openpicasa"
+repository = "https://github.com/staringiht/openpicasa"
 
 [workspace.dependencies]
 # ---- 数据 / 图像 ----

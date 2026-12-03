@@ -128,6 +128,35 @@ pub struct FolderRowView {
 }
 
 /// 库会话。
+/// 一次扫描里「没读成」的记账（OP-12 的可见标记）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanIssues {
+    /// 出问题的根目录（重扫就从这里发起）。
+    pub root: String,
+    /// 目录都列不了（权限 / 盘掉了）。
+    pub denied: u64,
+    /// 目录项在、`stat` 不过（坏链 / 权限）。
+    pub unreadable: u64,
+    /// 最多 8 条路径，给 hover 用。
+    pub sample: Vec<String>,
+}
+
+impl ScanIssues {
+    /// 一共多少项没读成。
+    pub fn total(&self) -> u64 {
+        self.denied + self.unreadable
+    }
+
+    /// 底栏那一行：`3 个目录 + 9 个文件读不了`（只有目录失败时不写 0 个文件）。
+    pub fn line(&self) -> String {
+        match (self.denied, self.unreadable) {
+            (d, 0) => format!("{d} 个目录读不了"),
+            (0, u) => format!("{u} 个文件读不了"),
+            (d, u) => format!("{d} 个目录、{u} 个文件读不了"),
+        }
+    }
+}
+
 pub struct Library {
     pub paths: AppPaths,
     pub db: Arc<Mutex<Db>>,
@@ -195,6 +224,14 @@ pub struct Library {
     pub total_in_db: u64,
     pub scanning: bool,
     pub scan_progress: Option<(u64, u64)>,
+    /// 最近一次扫描「部分失败」的记账（OP-12）。
+    ///
+    /// 发布口径是「能读的先发布」，但**不静默**：这里留着最后一次的失败项，
+    /// 底栏据此写一行「N 项未能读取」，用户知道库里少的是什么、也知道重扫能补。
+    /// 下一次扫描**完全成功**时清空——失败的结论不该挂到下一批头上。
+    pub scan_issues: Option<ScanIssues>,
+    /// 本批扫描里是否出现过 `ScanIssues`（`ScanFinished` 据此决定要不要撤掉记账）。
+    scan_had_issues: bool,
     pub scan_summary: Option<String>,
     pub toast: Option<(String, f64)>,
     pub last_error: Option<String>,
@@ -284,6 +321,8 @@ impl Library {
             root_origins: std::collections::HashMap::new(),
             total_in_db: 0,
             scanning: false,
+            scan_issues: None,
+            scan_had_issues: false,
             scan_progress: None,
             scan_summary: None,
             toast: None,
@@ -1787,6 +1826,7 @@ impl Library {
                 tracing::debug!(roots, "索引入队");
                 self.scanning = true;
                 self.scan_progress = Some((0, 0));
+                self.scan_had_issues = false;
                 false
             }
             CoreEvent::FolderScanned {
@@ -1806,12 +1846,33 @@ impl Library {
                 self.tree_dirty = true;
                 true
             }
+            CoreEvent::ScanIssues {
+                root,
+                denied,
+                unreadable,
+                sample,
+            } => {
+                tracing::warn!(root = %root, denied, unreadable, "扫描部分失败（已发布能读的部分）");
+                self.scan_issues = Some(ScanIssues {
+                    root,
+                    denied,
+                    unreadable,
+                    sample,
+                });
+                self.scan_had_issues = true;
+                false
+            }
             CoreEvent::Progress { dirs, photos, .. } => {
                 self.scan_progress = Some((photos, dirs));
                 false
             }
             CoreEvent::ScanFinished { dirs, photos, secs } => {
                 self.scanning = false;
+                // 这一批没出过 ScanIssues = 全读成了，上一次的失败记账撤掉；
+                // 出过就留着（用户还得知道少了什么），等下一次干净扫描再清。
+                if !self.scan_had_issues {
+                    self.scan_issues = None;
+                }
                 self.scan_progress = None;
                 self.scan_summary = Some(format!(
                     "索引完成：{photos} 张 / {dirs} 个目录 / {secs:.1}s"

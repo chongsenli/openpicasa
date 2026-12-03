@@ -29,7 +29,7 @@ PHOTO_DIR="${1:-}"
 LIMIT="${2:-300}"
 
 # ⚠️ 这台开发机的 /tmp 是 10MB tmpfs，造库副本会撑爆。统一走大容量缓存目录。
-WORK_BASE="${OPENPICASA_GUARD_TMP:-/home/chongsenli/.cache/tmp-test}"
+WORK_BASE="${OPENPICASA_GUARD_TMP:-/home/staringiht/.cache/tmp-test}"
 SRC_DB="$HOME/Library/Application Support/app.openpicasa/library.sqlite"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PRELOAD_SRC="$SCRIPT_DIR/ro_guard_preload.c"

@@ -134,6 +134,17 @@ pub fn show(
         texts.push(format!("启动校验：{verify_text}"));
     }
     if texts.is_empty() {
+        // OP-12：上一次扫描「部分失败」的记账。只读一行，不抢索引进度的位置
+        // （跑索引时先说跑到哪，跑完了再报少捞了什么）。
+        if let Some(iss) = &lib.scan_issues {
+            texts.push(format!(
+                "{} 项未能读取：{} · 重扫即可补齐",
+                iss.total(),
+                iss.line()
+            ));
+        }
+    }
+    if texts.is_empty() {
         let sel = lib.selected_count();
         if sel > 0 {
             texts.push(format!("已选 {sel} 张"));

@@ -2848,6 +2848,33 @@ impl OpenPicasaApp {
                     self.mgmt_next_refresh = std::time::Instant::now();
                     ctx.request_repaint();
                 }
+                CoreEvent::ScanIssues {
+                    root,
+                    denied,
+                    unreadable,
+                    sample,
+                } => {
+                    let total = denied + unreadable;
+                    let name = std::path::Path::new(&root)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| root.clone());
+                    self.lib.toast = Some((
+                        format!(
+                            "「{name}」有 {total} 项没读成：能读的照片已发布，重新扫描该文件夹可补齐"
+                        ),
+                        6.0,
+                    ));
+                    tracing::warn!(root = %root, denied, unreadable, "扫描部分失败（部分发布）");
+                    if self.lib.apply_event(CoreEvent::ScanIssues {
+                        root,
+                        denied,
+                        unreadable,
+                        sample,
+                    }) {
+                        need_reload = true;
+                    }
+                }
                 other => {
                     if self.lib.apply_event(other) {
                         need_reload = true;

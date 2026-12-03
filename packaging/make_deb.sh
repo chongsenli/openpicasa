@@ -97,8 +97,8 @@ chmod 644 "$root/usr/share/applications/app.openpicasa.desktop"
 cat > "$doc/copyright" <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: OpenPicasa
-Upstream-Contact: chongsenli <chongsenli@users.noreply.github.com>
-Source: https://github.com/chongsenli/openpicasa
+Upstream-Contact: staringiht <staringiht@users.noreply.github.com>
+Source: https://github.com/staringiht/openpicasa
 
 Files: *
 Copyright: OpenPicasa contributors
@@ -141,7 +141,7 @@ openpicasa ($version-1) unstable; urgency=medium
   * The binary links against the glibc symbol versions of the distribution it
     was built on — install it on the same release or newer (see Depends).
 
- -- chongsenli <chongsenli@users.noreply.github.com>  $(date -R)
+ -- staringiht <staringiht@users.noreply.github.com>  $(date -R)
 EOF
 gzip -9nc "$stage/changelog" > "$doc/changelog.Debian.gz"
 chmod 644 "$doc/changelog.Debian.gz"
@@ -157,11 +157,11 @@ cat > "$root/DEBIAN/control" <<EOF
 Package: openpicasa
 Version: $version-1
 Architecture: $arch
-Maintainer: chongsenli <chongsenli@users.noreply.github.com>
+Maintainer: staringiht <staringiht@users.noreply.github.com>
 Installed-Size: $installed_size
 Section: graphics
 Priority: optional
-Homepage: https://github.com/chongsenli/openpicasa
+Homepage: https://github.com/staringiht/openpicasa
 Depends: $depends
 Recommends: mesa-vulkan-drivers | libgl1, libwayland-client0, libxkbcommon0
 Description: open-source photo library browser (Picasa alternative)

@@ -52,7 +52,7 @@ pub use texbudget::{
     texture_cache_budget_mb,
 };
 pub use index::{FailureItem, IndexBoard, IndexSnapshot, IndexState, TaskSnapshot};
-pub use library::{FolderNode, FolderRowView, Library, View, year_range_seconds};
+pub use library::{FolderNode, FolderRowView, Library, ScanIssues, View, year_range_seconds};
 pub use mgmt::{
     DECODE_TIMEOUT_MS, HISTORY_KEEP, SNAPSHOT_HZ_MAX, STARTUP_VERIFY_DELAY_MS,
     VERIFY_DIR_INTERVAL_MS, ExclusionView, FolderState, IndexEntryState, MgmtSnapshot,

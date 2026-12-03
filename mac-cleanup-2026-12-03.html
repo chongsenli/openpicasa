@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mac 优化体检报告 · 2026-12-03</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#ffffff; --line:#e4e7ec; --text:#1a1d21; --sub:#5b6470;
+    --blue:#1a6fd4; --blue-bg:#eef4fd; --red:#d92c2c; --red-bg:#fdeeee;
+    --amber:#b8791a; --amber-bg:#fdf5e6; --green:#1f8a4c; --green-bg:#edf8f0;
+    --grey-bg:#f0f1f3;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+    font-size:14px;line-height:1.65;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1040px;margin:0 auto;padding:40px 28px 72px}
+  header{border-bottom:2px solid var(--text);padding-bottom:18px;margin-bottom:28px}
+  h1{font-size:26px;margin:0 0 8px}
+  .meta{color:var(--sub);font-size:13px}
+  h2{font-size:17px;margin:38px 0 14px;padding-left:11px;border-left:4px solid var(--blue)}
+  h2 .num{color:var(--blue);font-weight:700;margin-right:6px}
+  .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+  .stat .k{font-size:12px;color:var(--sub);letter-spacing:.5px}
+  .stat .v{font-size:21px;font-weight:650;margin-top:3px}
+  .stat .n{font-size:12px;color:var(--sub);margin-top:2px}
+  .bar{height:7px;border-radius:4px;background:#e8eaee;margin-top:9px;overflow:hidden}
+  .bar>i{display:block;height:100%;background:var(--blue)}
+  .bar>i.warn{background:#e8934a}
+  table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);
+    border-radius:10px;overflow:hidden;font-size:13.5px}
+  th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:#fafbfc;font-weight:600;font-size:12.5px;color:var(--sub)}
+  tr:last-child td{border-bottom:none}
+  td.size{font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:600}
+  .tag{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11.5px;font-weight:600;white-space:nowrap}
+  .t-safe{background:var(--green-bg);color:var(--green)}
+  .t-cau{background:var(--amber-bg);color:var(--amber)}
+  .t-risk{background:var(--red-bg);color:var(--red)}
+  .t-info{background:var(--blue-bg);color:var(--blue)}
+  code{background:var(--grey-bg);padding:1.5px 6px;border-radius:4px;font-size:12.5px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 20px}
+  .note{background:var(--amber-bg);border:1px solid #f0dfbe;border-left:4px solid var(--amber);
+    border-radius:8px;padding:13px 16px;font-size:13px;color:#6b4d13}
+  .ok{background:var(--green-bg);border:1px solid #cfe9d8;border-left:4px solid var(--green);
+    border-radius:8px;padding:13px 16px;font-size:13px;color:#1a5c34}
+  ul{margin:8px 0 0;padding-left:20px} li{margin:5px 0}
+  .sub{color:var(--sub);font-size:12.5px}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  footer{margin-top:44px;padding-top:16px;border-top:1px solid var(--line);color:var(--sub);font-size:12.5px}
+  @media (max-width:760px){.grid{grid-template-columns:repeat(2,1fr)}.two{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Mac 优化体检报告</h1>
+  <div class="meta">Apple M1 Pro · 16 GB · macOS 27.3 (26C5056a) · 扫描 2026-12-03 10:00 · 执行 10:48 / 13:59 · 本报告已是执行后状态</div>
+</header>
+
+<h2><span class="num">01</span>系统概览</h2>
+<div class="grid">
+  <div class="stat">
+    <div class="k">磁盘使用率</div>
+    <div class="v">63%</div>
+    <div class="bar"><i class="warn" style="width:63%"></i></div>
+    <div class="n">已用 269 GB / 可用 165 GB（清理前 283 / 149）</div>
+  </div>
+  <div class="stat">
+    <div class="k">家目录占用</div>
+    <div class="v">≈ 66 GB</div>
+    <div class="n">Downloads 30 G · Documents 23 G · Library 13 G</div>
+  </div>
+  <div class="stat">
+    <div class="k">内存空闲率</div>
+    <div class="v">67%</div>
+    <div class="bar"><i style="width:33%"></i></div>
+    <div class="n">交换分区 0 MB（未使用）</div>
+  </div>
+  <div class="stat">
+    <div class="k">平均负载</div>
+    <div class="v">12.68</div>
+    <div class="n">1/5/15 分钟：12.68 / 7.62 / 6.10</div>
+  </div>
+</div>
+
+<div class="two" style="margin-top:12px">
+  <div class="ok"><strong>本轮成果：</strong>释放 16 GB（可用 149 → 165 GB），13 项删除全部复验通过；OpenPicasa 数据库 9.15 GB → 45 MB，行数不变、<code>quick_check</code> 仍为 ok。</div>
+  <div class="note"><strong>需注意：</strong>负载在开机后 15 分钟内曾冲到 98，现已回落到 12.7（5/15 分钟均值 7.6 / 6.1）。本环境 <code>ps/top</code> 被沙箱拦截，<b>无法定位进程</b>；若 30 分钟后 1 分钟负载仍 &gt; 10，请用活动监视器按 %CPU 排序自查。</div>
+</div>
+
+<h2><span class="num">02</span>磁盘占用地图（当前）</h2>
+<table>
+  <tr><th>位置</th><th class="size">体积</th><th>性质与说明</th></tr>
+  <tr><td><code>~/Downloads/同步空间</code></td><td class="size">30 GB</td><td><span class="tag t-risk">唯一副本</span> 工作资料库，18,815 个文件，内含 <code>PersonalSpace</code>（Obsidian 库）。无云同步代理痕迹 → 建议外迁，<b>不要删</b></td></tr>
+  <tr><td><code>~/Documents/OpenPIcasa/target</code></td><td class="size">14 GB</td><td>Rust 构建产物（debug 11 G + release 3.5 G），可再生，未动</td></tr>
+  <tr><td><code>~/Documents/deepseek workspace</code></td><td class="size">7.0 GB</td><td><span class="tag t-safe">保留</span> 工作目录</td></tr>
+  <tr><td><code>~/Library/Application Support/app.openpicasa</code></td><td class="size">3.7 GB</td><td>清理前 13 GB：库文件已 VACUUM 至 45 MB；剩余几乎全是 <code>Backups/</code> 3.7 GB（内含 11-13 的 v8 旧备份 3.6 GB）</td></tr>
+  <tr><td><code>~/.workbuddy</code></td><td class="size">8.9 GB</td><td><span class="tag t-safe">保留</span> models 4.4 GB（MLX turbo GPU 主力 + faster-whisper CPU 兜底，均在用）+ binaries 2.5 GB 运行时</td></tr>
+  <tr><td><code>~/Library/Application Support/Google</code></td><td class="size">1.4 GB</td><td>crx_cache 779 MB 已清；剩余为 Chrome Dev 配置</td></tr>
+  <tr><td><code>~/.cargo</code> + <code>~/.rustup</code></td><td class="size">1.7 GB</td><td><span class="tag t-safe">保留</span> Rust 工具链与 registry</td></tr>
+  <tr><td><code>~/Library/Caches</code></td><td class="size">729 MB</td><td>清理前 2.7 GB；现主要为 ms-playwright 586 MB（自动化依赖，保留）</td></tr>
+  <tr><td><code>~/Library/Fonts</code></td><td class="size">674 MB</td><td><span class="tag t-safe">保留</span> 17 个自装字体族</td></tr>
+  <tr><td><code>~/Library/Application Support/Craft Fonts</code></td><td class="size">674 MB</td><td><span class="tag t-safe">保留</span> Craft 系列（PhotoCraft / WordCraft / DeckCraft 等，已安装）共享 Noto 字体</td></tr>
+  <tr><td><code>~/Library/Containers/com.tencent.meeting</code></td><td class="size">722 MB</td><td><span class="tag t-safe">保留</span> 腾讯会议缓存，删后需重登</td></tr>
+  <tr><td><code>~/Documents/OpenPIcasa/.dsh-update</code></td><td class="size">0 B</td><td>已清空（原 1.7 GB：dmg + zip + 解包目录）</td></tr>
+  <tr><td colspan="2"><strong>家目录合计</strong></td><td><strong>≈ 82 GB → 66 GB</strong></td></tr>
+</table>
+
+<h2><span class="num">03</span>本轮处置明细</h2>
+<table>
+  <tr><th>风险</th><th>项目</th><th class="size">释放</th><th>结果 / 依据</th></tr>
+  <tr>
+    <td><span class="tag t-safe">已处置</span></td>
+    <td><code>library.sqlite</code> VACUUM 回收空闲页</td><td class="size">9.2 GB</td>
+    <td>9.15 GB → 45 MB。删前 <code>freelist_count 2,385,348 / page_count 2,398,854</code>（99.4% 为空闲页，活数据 52 MB）；删后 photos 180 / thumbs 180 / folders 3 / tags 1 / albums 1 行数完全一致，<code>quick_check</code> = ok。<b>零数据丢失</b></td>
+  </tr>
+  <tr>
+    <td><span class="tag t-safe">已处置</span></td>
+    <td><code>.dsh-update</code>（dmg 432 M + zip 337 M + extracted 1.0 G）</td><td class="size">1.7 GB</td>
+    <td>DSH 安装残留，App 已就位；目录现为 0 B</td>
+  </tr>
+  <tr>
+    <td><span class="tag t-safe">已处置</span></td>
+    <td><code>GoogleUpdater/crx_cache</code></td><td class="size">779 MB</td>
+    <td>Chrome 扩展安装包缓存，不影响已装扩展</td>
+  </tr>
+  <tr>
+    <td><span class="tag t-safe">已处置</span></td>
+    <td><code>~/Library/Caches</code> 可再生部分 7 项</td><td class="size">2.0 GB</td>
+    <td>Arc 1.2 G / Google 387 M / @genofficeshell-updater 202 M / app.gmail.shell 73 M / pnpm 71 M / GeoServices 71 M / Homebrew 38 M。复验：GeoServices 被系统服务即时重建（现 &lt; 6 MB），属预期</td>
+  </tr>
+  <tr>
+    <td><span class="tag t-safe">已处置</span></td>
+    <td><code>Application Support/GitKrakenCLI</code></td><td class="size">183 MB</td>
+    <td>App 未装、<code>which gk</code> 无结果、<code>/usr/local/bin</code> 无链接 → 组件残留</td>
+  </tr>
+  <tr>
+    <td><span class="tag t-safe">已处置</span></td>
+    <td><code>Application Support/ElyOffice</code></td><td class="size">587 MB</td>
+    <td>ElyDoc/ElyTable/ElyShow 数据目录；App 已不在 /Applications，最后使用 2026-10-22，经用户确认删除</td>
+  </tr>
+  <tr>
+    <td><span class="tag t-safe">已处置</span></td>
+    <td>Parallels Desktop 卸载残留</td><td class="size">44 KB</td>
+    <td><code>/usr/local/bin</code> 下 7 个悬空链接（prlctl / prlexec / prl_convert …）+ <code>/Library/Preferences/Parallels</code>。经 osascript 提权删除并复验；<b>收益是可审计性，不是性能</b></td>
+  </tr>
+  <tr>
+    <td><span class="tag t-cau">待决策</span></td>
+    <td><code>target/debug</code>（cargo clean）</td><td class="size">11 GB</td>
+    <td>纯构建产物；代价：下次 <code>cargo build</code> 需完整重编（约 5–15 分钟）</td>
+  </tr>
+  <tr>
+    <td><span class="tag t-cau">待决策</span></td>
+    <td>OpenPicasa 旧备份 <code>openpicasa-v8-20261112.db</code></td><td class="size">3.6 GB</td>
+    <td>v8 schema 快照；现有库已是 v9 且同目录另有 12-01 的 v9 备份 39 MB。删前会先验证现库可打开、表齐全</td>
+  </tr>
+  <tr>
+    <td><span class="tag t-risk">待决策</span></td>
+    <td><code>~/Downloads/同步空间</code> 外迁</td><td class="size">30 GB</td>
+    <td>工作资料 + Obsidian 库，无云同步兜底 → 只能整体迁移（外置盘 / Documents 归档区），<b>不能删</b></td>
+  </tr>
+</table>
+
+<h2><span class="num">04</span>后台常驻服务 · 状态</h2>
+<table>
+  <tr><th>状态</th><th>项</th><th>说明</th></tr>
+  <tr><td><span class="tag t-info">保留</span></td><td>Google Updater ×3、Microsoft AutoUpdate ×2、Office 授权 Helper</td><td>目标路径均存在，属在用应用的更新/授权组件；<code>launchctl list</code> 在本环境返回 0 行，无法判断加载状态 → 未动</td></tr>
+  <tr><td><span class="tag t-info">保留</span></td><td><code>io.github.clash-verge-rev.service</code>、<code>com.lbyczf.cfw.helper</code></td><td>Clash Verge 及其内核服务，VPN 在用必需；属"活服务"，不混入批量清理</td></tr>
+  <tr><td><span class="tag t-safe">已移除</span></td><td>Parallels 7 个悬空 symlink</td><td>目标不存在，删除后复验通过；该方法本就无进程，移除不产生性能变化</td></tr>
+</table>
+
+<h2><span class="num">05</span>性能与长期维护建议</h2>
+<div class="card">
+  <ul>
+    <li><strong>负载来源：</strong>开机 14 分钟时 1/5/15 分钟负载 58/98/63，属开机索引曲线（Spotlight / 媒体分析）；现已回落至 12.7 / 7.6 / 6.1。若持续 &gt; 10，请用「活动监视器 → CPU」按 %CPU 排序定位——本环境读不到进程明细。</li>
+    <li><strong>磁盘水位：</strong>可用 165 GB（37%），健康；macOS 建议长期保持 ≥15%。</li>
+    <li><strong>OpenPicasa 库会再次膨胀：</strong>SQLite 删记录只打空闲页标记，文件不会自动缩容。大批导入/删除后应再跑一次 <code>VACUUM</code>（App 未运行时），否则单文件会长期虚胖。</li>
+    <li><strong>Downloads 别当仓库：</strong>30 GB 几乎全是工作资料。建议"只放 7 天内文件"，其余归入 Documents 或外置盘。</li>
+    <li><strong>卸载应用清四件事：</strong>App 本体 / <code>/usr/local/bin</code> CLI 链接 / <code>Application Support/&lt;App&gt;</code> / Caches 与更新器目录。GitKraken 与 Parallels 都是漏了第 2、3 步的典型。</li>
+  </ul>
+</div>
+
+<h2><span class="num">06</span>执行记录</h2>
+<table>
+  <tr><th>时间</th><th>操作</th><th class="size">释放</th><th>状态</th></tr>
+  <tr>
+    <td>2026-12-03 10:00</td>
+    <td>只读体检：系统 / 磁盘 / 家目录 / Library / 启动项 / 大文件 / SQLite 页统计<br><span class="sub">全程未做任何删除</span></td>
+    <td class="size">0</td>
+    <td><span class="tag t-info">已完成</span></td>
+  </tr>
+  <tr>
+    <td>2026-12-03 10:48</td>
+    <td>批次 A：数据库 VACUUM + 13 项删除<br><span class="sub">前置复核 OpenPicasa / Arc / Chrome / GitKraken 均未运行；删除后逐项 <code>[ -e ]</code> 复验，并对 8 个保留项做反向复核</span></td>
+    <td class="size">≈ 14 GB</td>
+    <td><span class="tag t-safe">已完成</span></td>
+  </tr>
+  <tr>
+    <td>2026-12-03 13:59</td>
+    <td>Parallels 残留（7 链接 + 系统配置）<br><span class="sub">经 osascript 管理员授权；首次因 root 读不到 Documents 下脚本失败，改从 /tmp 执行成功</span></td>
+    <td class="size">44 KB</td>
+    <td><span class="tag t-safe">已完成</span></td>
+  </tr>
+  <tr>
+    <td colspan="2">磁盘可用空间（累计）</td>
+    <td class="size">149 GB → 165 GB</td>
+    <td>使用率 66% → 63%</td>
+  </tr>
+</table>
+
+<h2><span class="num">07</span>下一步</h2>
+<div class="card">
+  <p style="margin:0 0 10px">本轮已释放 16 GB。剩下的都是"要付代价"的项，需要你单独点头。</p>
+  <ul>
+    <li><strong>批次 B（约 14.6 GB）：</strong><code>target/debug</code> 11 G（需重编译）+ 旧备份 v8 3.6 G（删前先验库）</li>
+    <li><strong>批次 C（30 GB）：</strong><code>同步空间</code> 整体外迁——需要你指定目标盘/目录；迁移后本机占用可降到约 36 GB</li>
+    <li><strong>长期习惯：</strong>每 1–2 个月复检一次，重点看 ① 已卸载应用残留 ② 安装器历史包 ③ 浏览器与 npm 缓存 ④ 启动项清单</li>
+  </ul>
+  <p style="margin:10px 0 0"><strong>注意别误删：</strong><code>ms-playwright</code>（586 M，自动化依赖）、<code>.workbuddy/models</code>（4.4 G，两个 whisper 模型都在用）、<code>Craft Fonts</code>（674 M，Craft 系列在用）、<code>Dinorss</code>/<code>mockingbot-studio</code>（Lyn.app / Mockitt.app 的数据目录，名字对不上但在用）。</p>
+</div>
+
+<footer>
+  数据来源：本机只读扫描（<code>df</code> / <code>du</code> / <code>sqlite3 pragma</code> / LaunchAgents 与 LaunchDaemons / <code>sw_vers</code> / <code>vm_swapusage</code>）。
+  环境限制：<code>ps</code>、<code>top</code>、<code>launchctl list</code>、<code>ls ~/.Trash</code> 被沙箱拦截 → 进程级归因、服务加载状态、废纸篓体积<b>未能采集</b>，相关结论已标注为推断；废纸篓请用 Finder 查看后自行清空。
+</footer>
+
+</div>
+</body>
+</html>
