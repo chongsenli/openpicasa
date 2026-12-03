@@ -15,6 +15,10 @@ mod exif;
 pub mod edit;
 pub mod fixtures;
 pub mod format;
+#[cfg(target_os = "macos")]
+mod macos_heif;
+#[cfg(target_os = "macos")]
+pub use macos_heif::decode_thumbnail as macos_heif_thumb;
 pub mod histogram;
 mod orient;
 mod scaled;
@@ -40,10 +44,12 @@ pub use thumb::{
 
 /// 解码器版本。**任何影响像素输出的改动都必须 +1**，否则 10 万张的旧缓存不会失效（02 §5.3）。
 ///
+/// M6.1 = 3：HEIC 在 macOS 上改走系统 ImageIO（像素略有色彩管理差异，旧缓存必须失效）。
+///
 /// M4 = 2：新增 HEIC/HEIF/AVIF 与 RAW 的解码路径（`decode.rs` 的魔数分流）。
 /// 之前这些格式全部落在 `thumb_state=2`（解码失败）——版本号不 bump 的话，
 /// L2 校验会认为「旧失败与现在无关」，用户的 HEIC 永远停在失败列表。
-pub const DECODER_VER: i64 = 2;
+pub const DECODER_VER: i64 = 3;
 
 /// T0（栅格档）缩略图长边。取 512：三档单元格最大 200pt，2x Retina 下需要 400px，
 /// 留出余量给「大档 + 用户放大系统缩放」的情况，同时保证一张缩略图 < 40KB。

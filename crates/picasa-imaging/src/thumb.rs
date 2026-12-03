@@ -102,12 +102,33 @@ pub fn thumb_from_file(path: &Path, max_edge: u32) -> Result<(Vec<u8>, u32, u32)
 pub fn thumb_from_bytes(bytes: &[u8], max_edge: u32) -> Result<(Vec<u8>, u32, u32)> {
     let img = match crate::scaled::decode_jpeg_scaled(bytes, max_edge)? {
         Some(fast) => fast,
-        None => decode::decode_oriented_bytes(bytes)?,
+        None => decode_oriented_for_thumb(bytes, max_edge)?,
     };
     let small = resize_to_fit(&img, max_edge);
     let (w, h) = (small.width(), small.height());
     let out = encode_jpeg(&small, 82)?;
     Ok((out, w, h))
+}
+
+/// 缩略图入口的解码：HEIF 在 macOS 上让 ImageIO 边解边缩。
+///
+/// 为什么不直接 `decode_oriented_bytes`：HEIC 走全尺寸解码要分配一块
+/// 18 MP 的 RGBA（72 MB），再在 Rust 里缩到 512——ImageIO 的缩略图接口
+/// 能在解码时就把尺寸定好，实测省掉约 40% 的时间（见 docs/25 §3.5）。
+fn decode_oriented_for_thumb(bytes: &[u8], max_edge: u32) -> Result<RgbaImage> {
+    #[cfg(target_os = "macos")]
+    if matches!(
+        crate::format::sniff(bytes),
+        crate::format::SniffedFormat::Heic | crate::format::SniffedFormat::Avif
+    ) {
+        // 方向仍由 EXIF 层统一处理：与全尺寸解码的语义保持一致（缩略图和
+        // 查看器不会出现「一个正一个歪」）。
+        if let Ok(small) = crate::macos_heif::decode_thumbnail(bytes, max_edge) {
+            let orientation = crate::exif::orientation_from_bytes(bytes).unwrap_or(1);
+            return Ok(crate::orient::apply_orientation(small, orientation));
+        }
+    }
+    decode::decode_oriented_bytes(bytes)
 }
 
 /// T0 档的便捷入口。

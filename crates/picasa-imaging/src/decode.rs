@@ -66,7 +66,16 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<RgbaImage> {
     Ok(img.to_rgba8())
 }
 
-/// HEIC / HEIF / AVIF → RGBA8（`heic` crate，纯 Rust，无 C 依赖）。
+/// HEIC / HEIF / AVIF → RGBA8。
+///
+/// macOS 走系统 ImageIO（`macos_heif`）：18 MP 的 HEIC 从 0.6 s 降到几十毫秒，
+/// 同时去掉了 AGPL 的 `heic` 运行时依赖；其它平台仍是纯 Rust 实现。
+#[cfg(target_os = "macos")]
+fn decode_heif_bytes(bytes: &[u8]) -> Result<RgbaImage> {
+    crate::macos_heif::decode(bytes)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn decode_heif_bytes(bytes: &[u8]) -> Result<RgbaImage> {
     let out = heic::DecoderConfig::new()
         .decode(bytes, heic::PixelLayout::Rgba8)

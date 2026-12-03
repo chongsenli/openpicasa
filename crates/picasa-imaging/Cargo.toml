@@ -11,7 +11,6 @@ description = "OpenPicasa M1 · 解码 / EXIF Orientation / 缩略图（无任�
 rayon = { workspace = true }
 image = { workspace = true }
 jpeg-decoder = { workspace = true }
-heic = { workspace = true }
 rawler = { workspace = true }
 kamadak-exif = { workspace = true }
 chrono = { workspace = true }
@@ -21,3 +20,9 @@ serde = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+# 迁移期交叉验证用（不随二进制分发）：macOS 上新解码器要和旧实现逐像素对得上。
+heic = { workspace = true }
+
+# macOS 走系统 ImageIO（见 src/macos_heif.rs）；其它平台保留纯 Rust 实现。
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+heic = { workspace = true }
