@@ -7241,6 +7241,8 @@ impl eframe::App for OpenPicasaApp {
         }
         let ctx = ui.ctx().clone();
         self.sync_theme(&ctx);
+        // 首帧之后用真实排版校准 CJK 系数（换主题会重置）。
+        crate::theme::calibrate_fonts_if_needed(&ctx, self.lib.prefs.appearance);
 
         // M3.1：macOS 上把红绿灯嵌进自绘顶栏（与 `with_fullsize_content_view`
         // 配套）。AppKit 每次窗口布局都会重置按钮位置，所以**每帧**都要调；

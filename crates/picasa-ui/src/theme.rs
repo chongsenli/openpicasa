@@ -18,7 +18,7 @@
 //! 「外观（入口位置未定稿，仅用于验收）」只是让验收能在固定 Linux/Xvfb
 //! 环境里切换两套主题的临时开关，不代表产品已经决定入口位置。
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use eframe::egui::{self, Color32, FontData, FontFamily, FontId, TextStyle};
@@ -851,6 +851,7 @@ fn read_first(candidates: &'static [&'static str]) -> Option<(&'static str, Vec<
 fn install_fonts(ctx: &egui::Context, appearance: Appearance) {
     let (fonts, tweak) = build_font_definitions(appearance);
     CJK_TWEAK_BITS.store(f32::to_bits(tweak), Ordering::Relaxed);
+    FONTS_CALIBRATED.store(false, Ordering::Relaxed);
     ctx.set_fonts(fonts);
 }
 
@@ -983,11 +984,99 @@ pub fn font_definitions(appearance: Appearance) -> egui::FontDefinitions {
     build_font_definitions(appearance).0
 }
 
+/// 「已按真实排版校准过没有」。`apply` 每次换主题都重置。
+static FONTS_CALIBRATED: AtomicBool = AtomicBool::new(false);
+
+/// 取样的字号：覆盖正文常用档，最小二乘把「整点像素」的量化误差摊平。
+const CALIBRATION_SIZES: [f32; 4] = [11.5, 13.0, 15.0, 26.0];
+
+/// 量一个字的**墨迹底**（可见像素的下沿），单位是点。
+///
+/// `glyph.pos.y` 只是行框对齐后的顶边，真正的绘制位置还要加
+/// `uv_rect.offset.y`（字体 tweak 的 y 偏移落在这里），墨迹高是 `uv_rect.size.y`。
+fn ink_bottom(ctx: &egui::Context, text: &str, size: f32) -> Option<f32> {
+    let galley = ctx.fonts_mut(|f| {
+        f.layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::new(size, egui::FontFamily::Proportional),
+            egui::Color32::BLACK,
+        )
+    });
+    let g = galley.rows.first()?.glyphs.first()?;
+    Some(g.pos.y + g.uv_rect.offset.y + g.uv_rect.size.y)
+}
+
+/// 由真实排版反推系数：让「汉」与「A」的墨迹底在每个常用字号上都尽量对齐。
+///
+/// 为什么不能只靠 hhea 度量：epaint 摆字形时按「字体高 − 墨迹高」居中
+/// （`text_layout.rs`：`glyph.pos.y = font_face_ascent + 0.5 * (font_height - font_face_height)`），
+/// 汉字墨迹接近 1em、Inter 大写只有 ~0.72em，这一项与 ascent/descent 无关。
+/// 实测只按度量算出的系数会让汉字偏高 1.19px（11.5px）/ 3.41px（26px）。
+///
+/// 只量一次、只改一次 —— 字体要等下一帧才重建，同一帧里再量一遍读到的还是
+/// 旧字体，会把同一个偏差扣两遍（第一版就这么过头到 0.37 的）。
+///
+/// 为什么多档最小二乘：墨迹高与 y 偏移都按整点像素取整，单档取样会被 1px
+/// 量化带偏（48px 单档算出的 0.209 在 15px 上仍差 1.19px）；四档摊平后
+/// 各档残差都进 0.8px。
+fn calibrate_cjk_tweak(ctx: &egui::Context, estimate: f32) -> f32 {
+    let (mut num, mut den) = (0.0f32, 0.0f32);
+    for size in CALIBRATION_SIZES {
+        let (Some(b_cjk), Some(b_lat)) = (ink_bottom(ctx, "汉", size), ink_bottom(ctx, "A", size))
+        else {
+            return estimate;
+        };
+        num += (b_cjk - b_lat) * size;
+        den += size * size;
+    }
+    if den <= 0.0 {
+        return estimate;
+    }
+    // 系数每 +1，字形整体下移一个字号；按最小二乘减掉偏差。
+    (estimate - num / den).clamp(0.0, 0.6)
+}
+
+/// 用真实排版反推 CJK 系数（必须在 `Context::run` 之内调用，首帧之后）。
+pub fn calibrate_fonts_if_needed(ctx: &egui::Context, appearance: Appearance) {
+    if FONTS_CALIBRATED.load(Ordering::Relaxed) {
+        return;
+    }
+    FONTS_CALIBRATED.store(true, Ordering::Relaxed);
+    let estimate = f32::from_bits(CJK_TWEAK_BITS.load(Ordering::Relaxed));
+    let tweak = calibrate_cjk_tweak(ctx, estimate);
+    tracing::info!(
+        estimate,
+        tweak,
+        "汉字视觉校准系数：按真实排版校准（度量估值 → 实测值）"
+    );
+    CJK_TWEAK_BITS.store(f32::to_bits(tweak), Ordering::Relaxed);
+    if (tweak - estimate).abs() > 0.001 {
+        // 字体在下一帧重建；这一帧的汉字还会偏 1~2px，人眼看不出来。
+        let (fonts, _) = build_font_definitions_with(appearance, Some(tweak));
+        ctx.set_fonts(fonts);
+    }
+}
+
+/// 带「系数覆盖」的字体表（校准后重建 / 测试扫参用）。
+fn build_font_definitions_with(
+    appearance: Appearance,
+    cjk_override: Option<f32>,
+) -> (egui::FontDefinitions, f32) {
+    build_font_definitions_impl(appearance, cjk_override)
+}
+
 /// 建字体表**并**返回算出的 CJK 校准系数（`install_fonts` 用它喂 `optical_shift`）。
 ///
 /// 字体字节只读一遍：CJK 的度量就在这份字节上现算，不再二次读盘
 /// （SD 卡上 20MB 的 Noto TTC 读一次实测约 160ms）。
 fn build_font_definitions(appearance: Appearance) -> (egui::FontDefinitions, f32) {
+    build_font_definitions_impl(appearance, None)
+}
+
+fn build_font_definitions_impl(
+    appearance: Appearance,
+    cjk_override: Option<f32>,
+) -> (egui::FontDefinitions, f32) {
     let mut fonts = egui::FontDefinitions::default();
     let (primary_candidates, cjk_candidates) = font_file_candidates(appearance);
 
@@ -1043,7 +1132,9 @@ fn build_font_definitions(appearance: Appearance) -> (egui::FontDefinitions, f32
         tracing::info!(path, bytes = bytes.len(), "已加载 CJK 回退字体");
         // 汉字与拉丁混排的垂直校准：按两份字体的 hhea 实测基线差反推，
         // 见 `cjk_tweak_from_bytes`。各页面不再需要自己补 y 偏移。
-        cjk_tweak = cjk_tweak_from_bytes(&bytes).unwrap_or(TEXT_VISUAL_TWEAK);
+        cjk_tweak = cjk_override
+            .or_else(|| cjk_tweak_from_bytes(&bytes))
+            .unwrap_or(TEXT_VISUAL_TWEAK);
         tracing::info!(factor = cjk_tweak, "汉字视觉校准系数（按字体度量）");
         let tweak = egui::epaint::text::FontTweak {
             y_offset_factor: cjk_tweak,
@@ -1409,38 +1500,43 @@ mod m5_type_tests {
         );
     }
 
-    /// 校准后的硬指标：同一行里汉字与拉丁的视觉基线差必须 < 0.5px
-    /// （11.5~26px 全档）。这是「中英数对不齐」的直接回归门禁。
-    #[test]
-    fn mixed_text_shares_one_visual_baseline() {
-        let appearance = Appearance::Light;
-        let fonts = font_definitions(appearance);
-        let tweak = cjk_visual_tweak(appearance);
-        if !fonts.font_data.contains_key("cjk_fallback") {
-            eprintln!("无 CJK 回退字体，跳过混排基线断言");
-            return;
-        }
-        let ctx = egui::Context::default();
-        ctx.set_fonts(fonts);
+    /// 跑一帧空 UI：egui 的字体与图集在 `run` 里才建，量之前必须先建。
+    fn settle(ctx: &egui::Context) {
         let mut out = ctx.run_ui(Default::default(), |_| {});
         out.textures_delta.clear();
         drop(out);
-        let y = |text: &str, size: f32| -> f32 {
-            let g = ctx.fonts_mut(|f| {
-                f.layout_no_wrap(
-                    text.to_owned(),
-                    FontId::new(size, FontFamily::Proportional),
-                    Color32::BLACK,
-                )
-            });
-            g.rows[0].glyphs[0].pos.y
-        };
+    }
+
+    /// 校准后的硬指标：同一行里汉字与拉丁的**墨迹底**必须对齐到 0.8px 内。
+    ///
+    /// 早先这条用 `glyph.pos.y` 当基线，但 `pos.y` 是行框顶边（还叠了
+    /// 「字体高 − 墨迹高」的居中项），汉字与拉丁墨迹高度差 0.2em，用它做门禁
+    /// 会把本来对齐的排版判成错。改量眼睛看到的墨迹底：
+    /// `pos.y + uv_rect.offset.y + uv_rect.size.y`。
+    /// 留 0.8px 余量是因为字形位图与 y 偏移都按整点像素取整，物理下限约 0.5px。
+    #[test]
+    fn mixed_text_shares_one_visual_baseline() {
+        let appearance = Appearance::Light;
+        let ctx = egui::Context::default();
+        install_fonts(&ctx, appearance);
+        settle(&ctx);
+        calibrate_fonts_if_needed(&ctx, appearance);
+        settle(&ctx);
+        if !font_definitions(appearance)
+            .font_data
+            .contains_key("cjk_fallback")
+        {
+            eprintln!("无 CJK 回退字体，跳过混排基线断言");
+            return;
+        }
+        let tweak = f32::from_bits(CJK_TWEAK_BITS.load(Ordering::Relaxed));
         for size in [11.5_f32, 12.5, 13.0, 15.0, 26.0] {
-            let delta = (y("汉", size) - y("A", size))
-                + (tweak - TEXT_VISUAL_TWEAK_LATIN) * size;
+            let cjk = ink_bottom(&ctx, "汉", size).expect("汉字应能排版");
+            let lat = ink_bottom(&ctx, "A", size).expect("拉丁字母应能排版");
+            let delta = cjk - lat;
             assert!(
-                delta.abs() < 0.5,
-                "{size}px 下汉字与数字的视觉基线差 {delta:+.2}px（要求 <0.5px）"
+                delta.abs() < 0.8,
+                "{size}px 下汉字与数字的墨迹底差 {delta:+.2}px（要求 <0.8px，系数 {tweak:.4}）"
             );
         }
     }
