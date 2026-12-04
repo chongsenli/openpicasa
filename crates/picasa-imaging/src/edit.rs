@@ -54,6 +54,14 @@ pub enum EditOp {
     Saturation(f32),
     /// 对比度 -1..=1。
     Contrast(f32),
+    /// 外观 LUT（`.cube`）：四面体插值查表，`amount` 0..=1 与原图混合。
+    ///
+    /// 只存 LUT 本身（`Arc` 共享，33³ 约 400 KB），不存像素；预览与导出
+    /// 各自按目标分辨率重算，和文本、修复的口径一致。
+    Lut {
+        lut: std::sync::Arc<crate::lut::Lut3d>,
+        amount: f32,
+    },
     /// 自动对比度：按 1%–99% 分位拉伸。
     AutoContrast,
     /// 自动调色：按通道均值做灰世界白平衡。
@@ -119,6 +127,7 @@ pub fn op_label(op: &EditOp) -> &'static str {
         EditOp::FilterBw(_) => "滤镜黑白",
         EditOp::PartialBw { .. } => "局部黑白",
         EditOp::GradientTint { .. } => "渐变着色",
+        EditOp::Lut { .. } => "外观 LUT",
     }
 }
 
@@ -955,6 +964,7 @@ pub fn apply(img: &RgbaImage, op: &EditOp) -> RgbaImage {
         EditOp::FilterBw(t) => filter_bw(img, t),
         EditOp::PartialBw { cx, cy, r, feather } => partial_bw(img, cx, cy, r, feather),
         EditOp::GradientTint { hue, amount } => gradient_tint(img, hue, amount),
+        EditOp::Lut { ref lut, amount } => crate::lut::apply_lut(img, lut, amount),
     }
 }
 

@@ -15,6 +15,7 @@ mod exif;
 pub mod edit;
 pub mod fixtures;
 pub mod format;
+pub mod lut;
 #[cfg(target_os = "macos")]
 mod macos_heif;
 #[cfg(target_os = "macos")]

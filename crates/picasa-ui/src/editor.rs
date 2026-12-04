@@ -31,6 +31,8 @@ use egui::{
     Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2,
 };
 use picasa_imaging::edit::{EditOp, EditStack, apply_all, op_label, op_value, render_preview};
+use picasa_imaging::lut::Lut3d;
+use std::sync::Arc;
 
 use crate::editor_icons as ei;
 use crate::theme::{Metrics, Theme};
@@ -186,6 +188,12 @@ pub struct Editor {
     pub text: Option<TextDraft>,
     /// 照片修复态：在画布上点瑕疵，就近取样盖掉。
     pub repair: bool,
+    /// 已导入的外观 LUT（`.cube`）：启动时从 support/luts 读，导入后就地追加。
+    pub luts: Vec<Arc<Lut3d>>,
+    /// 每个 LUT 的缩略图（源图套上它），懒生成。
+    lut_tex: Vec<Option<TextureHandle>>,
+    lut_size: Vec<Vec2>,
+    lut_next: usize,
 }
 
 /// 另存副本的参数（`docs/21` §P1：导出可缩放、可加文字水印）。
@@ -208,6 +216,8 @@ impl Default for SaveParams {
 
 impl Editor {
     pub fn new(photo_id: i64, name: String, src: image::RgbaImage) -> Self {
+        let luts = load_luts();
+        let n_lut = luts.len();
         Self {
             photo_id,
             name,
@@ -235,6 +245,10 @@ impl Editor {
             red_eye: false,
             text: None,
             repair: false,
+            luts,
+            lut_tex: vec![None; n_lut],
+            lut_size: vec![Vec2::ZERO; n_lut],
+            lut_next: 0,
         }
     }
 
@@ -259,6 +273,61 @@ impl Editor {
             self.sel = None;
             self.invalidate();
         }
+    }
+
+    /// 选一个 `.cube` 导入：拷进 support/luts、读进内存、立刻应用到这张照片。
+    ///
+    /// 拷一份的原因：用户可能从 U 盘/下载目录选文件，删了源文件之后偏好里
+    /// 引用的路径不能跟着失效。同名文件覆盖，已应用的那条指令按名字对上。
+    pub fn import_lut(&mut self, ctx: &egui::Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Adobe CUBE", &["cube"])
+            .set_title("导入外观 LUT")
+            .pick_file()
+        else {
+            return;
+        };
+        let lut = match Lut3d::load(&path) {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), %e, "LUT 读不了");
+                return;
+            }
+        };
+        if let Some(dir) = lut_dir()
+            && let Some(name) = path.file_name()
+        {
+            let dst = dir.join(name);
+            if dst != path
+                && let Err(e) = std::fs::copy(&path, &dst)
+            {
+                tracing::warn!(%e, "LUT 拷贝到偏好目录失败（本次仍可用）");
+            }
+        }
+        let arc = Arc::new(lut);
+        let name = arc.name.clone();
+        match self.luts.iter().position(|l| l.name == name) {
+            Some(i) => {
+                self.luts[i] = arc.clone();
+                self.lut_tex[i] = None;
+            }
+            None => {
+                self.luts.push(arc.clone());
+                self.lut_tex.push(None);
+                self.lut_size.push(Vec2::ZERO);
+            }
+        }
+        let n = self.luts.len();
+        self.lut_tex.resize(n, None);
+        self.lut_size.resize(n, Vec2::ZERO);
+        self.lut_next = self.lut_next.min(n.saturating_sub(1));
+        self.stack.upsert(EditOp::Lut {
+            lut: arc,
+            amount: 1.0,
+        });
+        self.sel = None;
+        self.invalidate();
+        ctx.request_repaint();
     }
 }
 
@@ -1240,9 +1309,122 @@ fn draw_panel_content(
             y += galley.size().y + 12.0;
         }
         Tab::Fx => {
-            ensure_fx_thumbnails(ui.ctx(), ed);
-            header(painter, &mut y, "特效", "12 项");
+            // 「外观 · LUT」在特效之前：导入的东西是用户自己的，比内置的 12 项更该先看到。
+            ensure_lut_thumbnails(ui.ctx(), ed);
             let tw = (w - 10.0) / 2.0;
+            let th = tw * 0.52;
+            let tile_h = th + 24.0;
+            header(
+                painter,
+                &mut y,
+                "外观 · LUT",
+                &format!("{} 个", ed.luts.len()),
+            );
+            let total = ed.luts.len() + 1;
+            let mut pick: Option<usize> = None;
+            let mut want_import = false;
+            for k in 0..total {
+                let col = k % 2;
+                let row = k / 2;
+                let r = Rect::from_min_size(
+                    pos2(
+                        x0 + (tw + 10.0) * col as f32,
+                        y + (tile_h + 10.0) * row as f32,
+                    ),
+                    vec2(tw, tile_h),
+                );
+                if !visible(r) {
+                    continue;
+                }
+                if k == 0 {
+                    if import_tile(ui, painter, r, theme, ed.luts.is_empty()) {
+                        want_import = true;
+                    }
+                } else {
+                    let i = k - 1;
+                    let lut = ed.luts[i].clone();
+                    let applied = lut_op_index(ed, &lut.name).is_some();
+                    let tex = ed.lut_tex.get(i).and_then(|t| t.as_ref()).map(|t| t.id());
+                    let size = ed.lut_size.get(i).copied().unwrap_or(Vec2::ZERO);
+                    let label = short_name(&lut.name, 13);
+                    if fx_tile(
+                        ui,
+                        painter,
+                        r,
+                        theme,
+                        tex,
+                        size,
+                        &label,
+                        applied,
+                        ("ed-lut", i),
+                    ) {
+                        pick = Some(i);
+                    }
+                }
+            }
+            if want_import {
+                ed.import_lut(ui.ctx());
+            }
+            if let Some(i) = pick {
+                let lut = ed.luts[i].clone();
+                match lut_op_index(ed, &lut.name) {
+                    Some(idx) => {
+                        ed.stack.remove_at(idx);
+                    }
+                    None => {
+                        ed.stack.upsert(EditOp::Lut { lut, amount: 1.0 });
+                    }
+                }
+                ed.sel = None;
+                ed.invalidate();
+            }
+            let rows = total.div_ceil(2).max(1);
+            y += (tile_h + 10.0) * rows as f32 - 10.0 + 8.0;
+
+            // 应用了 LUT 才有强度：空着一条「强度」比没有更让人迷惑。
+            if let Some(idx) = ed
+                .stack
+                .ops()
+                .iter()
+                .position(|o| matches!(o, EditOp::Lut { .. }))
+            {
+                let (name, amount, lut) = match &ed.stack.ops()[idx] {
+                    EditOp::Lut { lut, amount } => (lut.name.clone(), *amount, lut.clone()),
+                    _ => (String::new(), 1.0, ed.luts[0].clone()),
+                };
+                let r = Rect::from_min_size(pos2(x0, y), vec2(w, 44.0));
+                if visible(r)
+                    && let Some(v) = slider_row(
+                        ui,
+                        painter,
+                        r,
+                        theme,
+                        id.with("ed-lut-amt"),
+                        &format!("强度 · {}", short_name(&name, 18)),
+                        amount,
+                        0.0,
+                        1.0,
+                        SliderUnit::Percent,
+                    )
+                {
+                    ed.stack.upsert(EditOp::Lut { lut, amount: v });
+                    ed.sel = None;
+                    ed.invalidate();
+                }
+                y += 44.0 + 6.0;
+                let note = "LUT 只改颜色、不改几何；导出按全尺寸重算。";
+                let g = painter.layout(
+                    note.to_owned(),
+                    FontId::proportional(10.0),
+                    theme.text_disabled,
+                    w,
+                );
+                painter.galley(pos2(x0, y), g.clone(), theme.text_disabled);
+                y += g.size().y + 12.0;
+            }
+
+            ensure_fx_thumbnails(ui.ctx(), ed);
+            header(painter, &mut y, "内置特效", "12 项");
             let th = tw * 0.50;
             let tile_h = th + 24.0;
             let mut toggle: Option<usize> = None;
@@ -1329,6 +1511,54 @@ fn apply_slider(ed: &mut Editor, op: EditOp, remove: bool) {
 }
 
 /// 懒生成 12 张特效缩略图（每帧最多 2 张，避免首次打开面板时掉帧）。
+/// 用户导入的 LUT 放哪：`support/luts`（跟着数据目录走，隔离运行也各自独立）。
+fn lut_dir() -> Option<std::path::PathBuf> {
+    let dir = picasa_core::paths::AppPaths::resolve().support.join("luts");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// 启动时把已导入的 LUT 读回来。坏文件跳过并记一条日志，不让一个坏文件挡住整个编辑台。
+fn load_luts() -> Vec<Arc<Lut3d>> {
+    let Some(dir) = lut_dir() else {
+        return Vec::new();
+    };
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<std::path::PathBuf> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("cube"))
+        })
+        .collect();
+    paths.sort();
+    let mut out: Vec<Arc<Lut3d>> = Vec::new();
+    for p in paths.into_iter().take(24) {
+        match Lut3d::load(&p) {
+            Ok(l) => out.push(Arc::new(l)),
+            Err(e) => tracing::warn!(path = %p.display(), %e, "LUT 读不了，跳过"),
+        }
+    }
+    out
+}
+
+/// LUT 瓦片的缩略图：源图缩到 220 再套这张表。每帧只做一张（查表比内置特效贵）。
+fn ensure_lut_thumbnails(ctx: &egui::Context, ed: &mut Editor) {
+    if ed.lut_next >= ed.luts.len() {
+        return;
+    }
+    let i = ed.lut_next;
+    let lut = ed.luts[i].clone();
+    let op = EditOp::Lut { lut, amount: 1.0 };
+    let img = render_preview(&ed.src, std::slice::from_ref(&op), 220);
+    let thumb = rounded_thumb(&img, 220, 14.0);
+    ed.lut_size[i] = vec2(thumb.width() as f32, thumb.height() as f32);
+    ed.lut_tex[i] = Some(upload(ctx, format!("ed-lut-{i}"), &thumb));
+    ed.lut_next += 1;
+}
+
 fn ensure_fx_thumbnails(ctx: &egui::Context, ed: &mut Editor) {
     let mut budget = 2;
     while ed.fx_next < EFFECTS.len() && budget > 0 {
@@ -1399,6 +1629,93 @@ fn tile(
         } else {
             theme.text_primary
         },
+    );
+    resp.clicked()
+}
+
+/// 指令栈里有没有这张 LUT（按名字比对：重导入同名文件视为同一张）。
+fn lut_op_index(ed: &Editor, name: &str) -> Option<usize> {
+    ed.stack
+        .ops()
+        .iter()
+        .position(|o| matches!(o, EditOp::Lut { lut, .. } if lut.name == name))
+}
+
+/// 名字截断：瓦片只有一百来像素宽，长名字要留省略号。
+fn short_name(name: &str, max: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max {
+        name.to_string()
+    } else {
+        let head: String = chars[..max.saturating_sub(1)].iter().collect();
+        format!("{head}…")
+    }
+}
+
+/// 导入瓦片：虚线感的边框 + 加号 + 两行字。
+fn import_tile(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    r: Rect,
+    theme: &Theme,
+    empty: bool,
+) -> bool {
+    let resp = ui.interact(r, ui.scope_id().with("ed-lut-import"), Sense::click());
+    let hot = resp.hovered();
+    rrect(
+        painter,
+        r,
+        9.0,
+        if hot {
+            theme.accent_soft
+        } else {
+            theme.menu_bg
+        },
+    );
+    rstroke(
+        painter,
+        r,
+        9.0,
+        if hot { theme.selected } else { theme.separator },
+        1.0,
+    );
+    let color = if hot {
+        theme.accent_ink
+    } else {
+        theme.text_secondary
+    };
+    let c = pos2(r.center().x, r.top() + 22.0);
+    painter.line_segment(
+        [c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)],
+        Stroke::new(1.4, color),
+    );
+    painter.line_segment(
+        [c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)],
+        Stroke::new(1.4, color),
+    );
+    txt(
+        painter,
+        pos2(r.center().x, r.top() + 44.0),
+        Align2::CENTER_CENTER,
+        if empty {
+            "导入 LUT…"
+        } else {
+            "再导一张…"
+        },
+        FontId::proportional(12.0),
+        if hot {
+            theme.accent_ink
+        } else {
+            theme.text_primary
+        },
+    );
+    txt(
+        painter,
+        pos2(r.center().x, r.top() + 60.0),
+        Align2::CENTER_CENTER,
+        ".cube",
+        FontId::proportional(9.5),
+        theme.text_disabled,
     );
     resp.clicked()
 }
@@ -1511,7 +1828,7 @@ fn slider_row(
                 if bipolar {
                     format!("{shown:+}")
                 } else {
-                    format!("{shown}")
+                    format!("{shown}%")
                 },
                 0.01,
             )
@@ -1652,9 +1969,19 @@ fn draw_chips(
     let chip_h = 24.0;
     let mut remove: Option<usize> = None;
     for (i, op) in ed.stack.ops().iter().enumerate() {
-        let label = match op_value(op) {
-            Some(v) => format!("{} {:+}", op_label(op), (v * 100.0).round() as i32),
-            None => op_label(op).to_string(),
+        let label = match op {
+            // LUT 的标签写名字，百分比不带正负号（它不是「调整量」）。
+            EditOp::Lut { lut, amount } => {
+                format!(
+                    "LUT · {} {}%",
+                    short_name(&lut.name, 12),
+                    (amount * 100.0).round() as i32
+                )
+            }
+            _ => match op_value(op) {
+                Some(v) => format!("{} {:+}", op_label(op), (v * 100.0).round() as i32),
+                None => op_label(op).to_string(),
+            },
         };
         let font = FontId::proportional(11.0);
         let tw = text_width(painter, &label, &font);
@@ -3350,6 +3677,33 @@ mod tests {
         assert!(can_write_files(true, false));
         assert!(!can_write_files(true, true), "导入进行中不该允许写盘");
         assert!(!can_write_files(false, false), "没改动时本来也没得写");
+    }
+
+    #[test]
+    fn short_name_keeps_the_head_and_adds_an_ellipsis() {
+        assert_eq!(short_name("Kodak 2383", 18), "Kodak 2383");
+        assert_eq!(short_name("Kodak Portra 400 NC", 12), "Kodak Portr…");
+        // 按字符数而不是字节数截断：中文名不会被截成半个字。
+        assert_eq!(short_name("富士胶片滤镜", 4), "富士胶…");
+    }
+
+    #[test]
+    fn lut_op_index_matches_by_name() {
+        let lut = Arc::new(
+            Lut3d::parse(
+                "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+                "warm",
+            )
+            .unwrap(),
+        );
+        let mut ed = Editor::new(1, "a.jpg".into(), image::RgbaImage::new(4, 4));
+        assert!(lut_op_index(&ed, "warm").is_none());
+        ed.stack.push(EditOp::Lut {
+            lut: lut.clone(),
+            amount: 1.0,
+        });
+        assert_eq!(lut_op_index(&ed, "warm"), Some(0));
+        assert!(lut_op_index(&ed, "cool").is_none());
     }
 
     #[test]
