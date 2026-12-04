@@ -190,6 +190,9 @@ pub struct Editor {
     pub repair: bool,
     /// 已导入的外观 LUT（`.cube`）：启动时从 support/luts 读，导入后就地追加。
     pub luts: Vec<Arc<Lut3d>>,
+    /// 每个 LUT 在 `support/luts` 里的副本路径；没拷成功的是 None
+    /// （删的时候只删我们自己拷进来的那份，用户的原文件不动）。
+    lut_files: Vec<Option<std::path::PathBuf>>,
     /// 每个 LUT 的缩略图（源图套上它），懒生成。
     lut_tex: Vec<Option<TextureHandle>>,
     lut_size: Vec<Vec2>,
@@ -216,8 +219,12 @@ impl Default for SaveParams {
 
 impl Editor {
     pub fn new(photo_id: i64, name: String, src: image::RgbaImage) -> Self {
-        let luts = load_luts();
-        let n_lut = luts.len();
+        let loaded = load_luts();
+        let n_lut = loaded.len();
+        let (luts, lut_files): (Vec<_>, Vec<_>) = loaded
+            .into_iter()
+            .map(|(lut, path)| (lut, Some(path)))
+            .unzip();
         Self {
             photo_id,
             name,
@@ -246,6 +253,7 @@ impl Editor {
             text: None,
             repair: false,
             luts,
+            lut_files,
             lut_tex: vec![None; n_lut],
             lut_size: vec![Vec2::ZERO; n_lut],
             lut_next: 0,
@@ -294,14 +302,19 @@ impl Editor {
                 return;
             }
         };
+        // 副本落在 support/luts：只有真的在里面的那份才允许被删除功能删掉。
+        let mut stored: Option<std::path::PathBuf> = None;
         if let Some(dir) = lut_dir()
             && let Some(name) = path.file_name()
         {
             let dst = dir.join(name);
-            if dst != path
-                && let Err(e) = std::fs::copy(&path, &dst)
-            {
-                tracing::warn!(%e, "LUT 拷贝到偏好目录失败（本次仍可用）");
+            if dst == path {
+                stored = Some(dst);
+            } else {
+                match std::fs::copy(&path, &dst) {
+                    Ok(_) => stored = Some(dst),
+                    Err(e) => tracing::warn!(%e, "LUT 拷贝到偏好目录失败（本次仍可用）"),
+                }
             }
         }
         let arc = Arc::new(lut);
@@ -309,15 +322,18 @@ impl Editor {
         match self.luts.iter().position(|l| l.name == name) {
             Some(i) => {
                 self.luts[i] = arc.clone();
+                self.lut_files[i] = stored;
                 self.lut_tex[i] = None;
             }
             None => {
                 self.luts.push(arc.clone());
+                self.lut_files.push(stored);
                 self.lut_tex.push(None);
                 self.lut_size.push(Vec2::ZERO);
             }
         }
         let n = self.luts.len();
+        self.lut_files.resize(n, None);
         self.lut_tex.resize(n, None);
         self.lut_size.resize(n, Vec2::ZERO);
         self.lut_next = self.lut_next.min(n.saturating_sub(1));
@@ -328,6 +344,41 @@ impl Editor {
         self.sel = None;
         self.invalidate();
         ctx.request_repaint();
+    }
+
+    /// 删掉一张导入的 LUT：列表、缩略图、副本文件、正在应用的那条指令一起清。
+    ///
+    /// 只删 `support/luts` 里的副本——导入时选的原文件不动，想回来重导一次即可。
+    pub fn remove_lut(&mut self, i: usize) {
+        if i >= self.luts.len() {
+            return;
+        }
+        let name = self.luts[i].name.clone();
+        let copy = self.lut_files.get(i).cloned().flatten();
+        self.luts.remove(i);
+        if i < self.lut_files.len() {
+            self.lut_files.remove(i);
+        }
+        if i < self.lut_tex.len() {
+            self.lut_tex.remove(i);
+        }
+        if i < self.lut_size.len() {
+            self.lut_size.remove(i);
+        }
+        if let Some(p) = copy {
+            match std::fs::remove_file(&p) {
+                Ok(()) => tracing::info!(path = %p.display(), "已删除 LUT 副本"),
+                Err(e) => tracing::warn!(path = %p.display(), %e, "LUT 副本删不掉"),
+            }
+        }
+        // 正应用着它：把指令一起撤掉，否则滑杆还在、画面却查不到这张表。
+        if let Some(idx) = lut_index_in(&self.stack, &name) {
+            self.stack.remove_at(idx);
+        }
+        let n = self.luts.len();
+        self.lut_next = self.lut_next.min(n.saturating_sub(1));
+        self.sel = None;
+        self.invalidate();
     }
 }
 
@@ -1322,6 +1373,7 @@ fn draw_panel_content(
             );
             let total = ed.luts.len() + 1;
             let mut pick: Option<usize> = None;
+            let mut del: Option<usize> = None;
             let mut want_import = false;
             for k in 0..total {
                 let col = k % 2;
@@ -1360,7 +1412,34 @@ fn draw_panel_content(
                     ) {
                         pick = Some(i);
                     }
+                    // 删除：hover 时左上角浮出小 ×（右上角留给对勾）。
+                    if ui.rect_contains_pointer(r) {
+                        let d = Rect::from_center_size(
+                            pos2(r.left() + 15.0, r.top() + 15.0),
+                            Vec2::splat(22.0),
+                        );
+                        rrect(painter, d, 11.0, Color32::from_black_alpha(130));
+                        let c = d.center();
+                        painter.line_segment(
+                            [c - vec2(4.0, 4.0), c + vec2(4.0, 4.0)],
+                            Stroke::new(1.3, Color32::WHITE),
+                        );
+                        painter.line_segment(
+                            [c - vec2(4.0, -4.0), c + vec2(4.0, -4.0)],
+                            Stroke::new(1.3, Color32::WHITE),
+                        );
+                        let resp = ui.interact(d, id.with(("ed-lut-del", i)), Sense::click());
+                        let hit = resp.clicked();
+                        resp.on_hover_text("删除这张 LUT（只删副本，原文件不动）");
+                        if hit {
+                            del = Some(i);
+                        }
+                    }
                 }
+            }
+            if let Some(i) = del {
+                ed.remove_lut(i);
+                pick = None;
             }
             if want_import {
                 ed.import_lut(ui.ctx());
@@ -1519,7 +1598,7 @@ fn lut_dir() -> Option<std::path::PathBuf> {
 }
 
 /// 启动时把已导入的 LUT 读回来。坏文件跳过并记一条日志，不让一个坏文件挡住整个编辑台。
-fn load_luts() -> Vec<Arc<Lut3d>> {
+fn load_luts() -> Vec<(Arc<Lut3d>, std::path::PathBuf)> {
     let Some(dir) = lut_dir() else {
         return Vec::new();
     };
@@ -1534,10 +1613,10 @@ fn load_luts() -> Vec<Arc<Lut3d>> {
         })
         .collect();
     paths.sort();
-    let mut out: Vec<Arc<Lut3d>> = Vec::new();
+    let mut out: Vec<(Arc<Lut3d>, std::path::PathBuf)> = Vec::new();
     for p in paths.into_iter().take(24) {
         match Lut3d::load(&p) {
-            Ok(l) => out.push(Arc::new(l)),
+            Ok(l) => out.push((Arc::new(l), p)),
             Err(e) => tracing::warn!(path = %p.display(), %e, "LUT 读不了，跳过"),
         }
     }
@@ -1635,10 +1714,7 @@ fn tile(
 
 /// 指令栈里有没有这张 LUT（按名字比对：重导入同名文件视为同一张）。
 fn lut_op_index(ed: &Editor, name: &str) -> Option<usize> {
-    ed.stack
-        .ops()
-        .iter()
-        .position(|o| matches!(o, EditOp::Lut { lut, .. } if lut.name == name))
+    lut_index_in(&ed.stack, name)
 }
 
 /// 名字截断：瓦片只有一百来像素宽，长名字要留省略号。
@@ -1718,6 +1794,14 @@ fn import_tile(
         theme.text_disabled,
     );
     resp.clicked()
+}
+
+/// 指令栈里有没有这张 LUT（按名字；删除/替换都靠它对齐）。
+fn lut_index_in(stack: &EditStack, name: &str) -> Option<usize> {
+    stack
+        .ops()
+        .iter()
+        .position(|o| matches!(o, EditOp::Lut { lut, .. } if lut.name == name))
 }
 
 /// 特效瓦片：照片缩略图 + 名字，应用后加蓝环与对勾。
@@ -3685,6 +3769,66 @@ mod tests {
         assert_eq!(short_name("Kodak Portra 400 NC", 12), "Kodak Portr…");
         // 按字符数而不是字节数截断：中文名不会被截成半个字。
         assert_eq!(short_name("富士胶片滤镜", 4), "富士胶…");
+    }
+
+    /// 2³ 恒等表：够用来测「列表 / 指令 / 文件」三者是否同步。
+    const IDENTITY_CUBE: &str =
+        "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+
+    #[test]
+    fn remove_lut_drops_the_entry_the_op_and_the_copy() {
+        let mut ed = Editor::new(1, "a.jpg".into(), image::RgbaImage::new(8, 8));
+        let dir = std::env::temp_dir().join(format!("op-lut-del-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("demo.cube");
+        std::fs::write(&file, IDENTITY_CUBE).unwrap();
+        let lut = Arc::new(Lut3d::parse(IDENTITY_CUBE, "demo").unwrap());
+        let at = ed.luts.len();
+        ed.luts.push(lut.clone());
+        ed.lut_files.push(Some(file.clone()));
+        ed.lut_tex.push(None);
+        ed.lut_size.push(Vec2::ZERO);
+        ed.stack.push(EditOp::Lut { lut, amount: 1.0 });
+        assert!(file.exists());
+
+        ed.remove_lut(at);
+
+        assert!(!file.exists(), "副本文件要跟着删掉");
+        assert!(!ed.luts.iter().any(|l| l.name == "demo"));
+        assert!(
+            ed.stack
+                .ops()
+                .iter()
+                .all(|o| !matches!(o, EditOp::Lut { .. })),
+            "正在应用的指令要一起撤掉"
+        );
+        // 越界删除是空操作，不该 panic（界面上帧号可能晚一拍）。
+        ed.remove_lut(99);
+    }
+
+    #[test]
+    fn remove_lut_keeps_the_other_entries_aligned() {
+        let mut ed = Editor::new(1, "a.jpg".into(), image::RgbaImage::new(8, 8));
+        for name in ["keep", "drop"] {
+            let file =
+                std::env::temp_dir().join(format!("op-lut-{name}-{}.cube", std::process::id()));
+            ed.luts
+                .push(Arc::new(Lut3d::parse(IDENTITY_CUBE, name).unwrap()));
+            ed.lut_files.push(Some(file));
+            ed.lut_tex.push(None);
+            ed.lut_size.push(Vec2::ZERO);
+        }
+        let drop_at = ed.luts.iter().position(|l| l.name == "drop").unwrap();
+        let keep_at = ed.luts.iter().position(|l| l.name == "keep").unwrap();
+        ed.remove_lut(drop_at);
+        assert_eq!(ed.luts[..].iter().filter(|l| l.name == "keep").count(), 1);
+        assert_eq!(ed.lut_files.len(), ed.luts.len());
+        assert_eq!(ed.lut_tex.len(), ed.luts.len());
+        assert_eq!(ed.lut_size.len(), ed.luts.len());
+        assert_eq!(
+            keep_at,
+            ed.luts.iter().position(|l| l.name == "keep").unwrap()
+        );
     }
 
     #[test]
