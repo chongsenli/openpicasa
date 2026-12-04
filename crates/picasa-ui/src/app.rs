@@ -680,7 +680,9 @@ impl OpenPicasaApp {
             more_menu_open: false,
             more_menu_pos: Pos2::ZERO,
             more_menu_frame: u64::MAX,
-            settings_open: false,
+            // 截图/验收用只读入口：`OPENPICASA_OPEN_SETTINGS=1` 启动即打开设置页
+            // （与 `open_initial` 同理：设置页只能点进/按快捷键，自动化截图点不到）。
+            settings_open: std::env::var_os("OPENPICASA_OPEN_SETTINGS").is_some(),
             add_folder_choice: None,
             add_folder_direct: false,
             direct_rx: None,
@@ -757,7 +759,12 @@ impl OpenPicasaApp {
             confirm_rebuild: false,
             confirm_delete_index: false,
             confirm_rebuild_failed: None,
-            index_mgr: crate::index_mgr::IndexMgrUi::new(),
+            index_mgr: {
+                let mut mgr = crate::index_mgr::IndexMgrUi::new();
+                // 同上：`OPENPICASA_OPEN_INDEX_MGR=1` 启动即打开索引管理页。
+                mgr.open = std::env::var_os("OPENPICASA_OPEN_INDEX_MGR").is_some();
+                mgr
+            },
             import_task: None,
             mgmt: picasa_core::MgmtSnapshot::default(),
             offline_probe: picasa_core::default_offline_probe(),
@@ -7244,7 +7251,7 @@ impl eframe::App for OpenPicasaApp {
         let title_band = if self.editor.is_some() {
             crate::editor::TOPBAR_H
         } else {
-            Metrics::topbar_title_h(self.theme.dark)
+            Metrics::topbar_title_band(self.theme.dark)
         };
         frame.set_traffic_lights_position(&ctx, egui::Rangef::new(0.0, title_band), 14.0);
 

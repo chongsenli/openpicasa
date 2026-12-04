@@ -18,7 +18,8 @@
 //! 「外观（入口位置未定稿，仅用于验收）」只是让验收能在固定 Linux/Xvfb
 //! 环境里切换两套主题的临时开关，不代表产品已经决定入口位置。
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use eframe::egui::{self, Color32, FontData, FontFamily, FontId, TextStyle};
 use picasa_core::Appearance;
@@ -592,8 +593,27 @@ impl Metrics {
     }
 
     /// 顶栏总高：亮 84 / 暗 76 + 1px 底边线 = 77（原型暗色 `.body` 从 y=77 起）。
+    ///
+    /// **按平台取**：非 macOS 没有红绿灯带（见 [`Self::topbar_title_band`]），
+    /// 只剩工具条，亮 48 / 暗 42 + 1px = 43。
     pub fn topbar_h(dark: bool) -> f32 {
-        Self::topbar_title_h(dark) + Self::topbar_tool_h(dark) + if dark { 1.0 } else { 0.0 }
+        Self::topbar_title_band(dark)
+            + Self::topbar_tool_h(dark)
+            + if dark { 1.0 } else { 0.0 }
+    }
+
+    /// 标题带在**当前平台**实际占用的高度。
+    ///
+    /// * macOS：窗口是 fullsize content view，红绿灯与自绘应用名占这条带（亮 36 / 暗 34）。
+    /// * 其他平台：**0**。窗口有系统标题栏（`with_titlebar_shown(true)`），
+    ///   应用里再留一条空带，用户看到的就是「标题栏和工具条之间多出一块空白面板」
+    ///   （用户 2026-12-04 实机反馈）。原型里这条带只在 macOS 上存在。
+    pub fn topbar_title_band(dark: bool) -> f32 {
+        if cfg!(target_os = "macos") {
+            Self::topbar_title_h(dark)
+        } else {
+            0.0
+        }
     }
 
     /// 顶栏图标按钮尺寸：亮 `.ib` **30×30**、暗 **32×28**（`css/app.css:66,68`）。
@@ -829,21 +849,97 @@ fn read_first(candidates: &'static [&'static str]) -> Option<(&'static str, Vec<
 /// 系统没有主字体时**静默回退**到 egui 内置字体（中文仍由 CJK 回退保证），
 /// 不因为缺一个拉丁字体把整套主题做废。字体加载失败只降低观感，不影响功能。
 fn install_fonts(ctx: &egui::Context, appearance: Appearance) {
-    ctx.set_fonts(font_definitions(appearance));
+    let (fonts, tweak) = build_font_definitions(appearance);
+    CJK_TWEAK_BITS.store(f32::to_bits(tweak), Ordering::Relaxed);
+    ctx.set_fonts(fonts);
+}
+
+/// 汉字回退字体的视觉校准系数（由字体 hhea 度量推导，进程内缓存）。
+///
+/// ## 为什么必须按字体算，而不是拍一个常量
+///
+/// epaint 用**每个字体自己的 ascent** 定基线（`glyph.pos.y = face_ascent + …`），
+/// Inter 与系统 CJK 的 ascent/descent 不同，同一行里汉字天然比数字低约 0.12em；
+/// 旧实现又给 CJK 单独加 +0.26em（拉丁只有 +0.063em），汉字一共比数字低
+/// **≈0.29em（13px 下约 3.8px）** —— 用户 2026-12-04 反馈的「主页面、查看器、
+/// 编辑台、设置、索引管理里中文/英文/数字对不齐」就是这条。
+///
+/// 现在直接读两份字体的 hhea（ab_glyph/ttf-parser 取的也是这一组）：
+///
+/// ```text
+/// 单行内基线差(em) = 0.5 * (a_cjk - a_latin + d_latin - d_cjk)
+/// 系数 = 拉丁系数 - 基线差
+/// ```
+///
+/// 换字体、换平台、换 CJK 回退都自适应；只读 4 个字节的头部，不加载字面。
+pub fn cjk_visual_tweak(appearance: Appearance) -> f32 {
+    static LIGHT: OnceLock<f32> = OnceLock::new();
+    static DARK: OnceLock<f32> = OnceLock::new();
+    let cell = if appearance.is_dark() { &DARK } else { &LIGHT };
+    *cell.get_or_init(|| build_font_definitions(appearance).1)
+}
+
+/// 由 CJK 字体字节算校准系数。
+///
+/// ```text
+/// 单行内基线差(em) = 0.5 * (a_cjk - a_latin + d_latin - d_cjk)
+/// 系数 = 拉丁系数 - 基线差
+/// ```
+///
+/// 推导：epaint 的 `glyph.pos.y = face_ascent + 0.5 * (行高 - face 高)`，
+/// 两份字体的 ascent/descent 一减就剩这一项。换字体、换平台自适应。
+fn cjk_tweak_from_bytes(cjk: &[u8]) -> Option<f32> {
+    let (a_latin, d_latin) = face_vertical_metrics(INTER_REGULAR_TTF, 0)?;
+    let (a_cjk, d_cjk) = face_vertical_metrics(cjk, 0)?;
+    Some(TEXT_VISUAL_TWEAK_LATIN - 0.5 * (a_cjk - a_latin + d_latin - d_cjk))
+}
+
+/// 从 SFNT（ttf/otf/ttc）读一个字面的 ascent / descent（单位 em，descent 取正）。
+///
+/// 只走表目录，不解析字形。任何越界/缺表都返回 `None`，由调用方退回兜底系数。
+fn face_vertical_metrics(bytes: &[u8], face_index: u32) -> Option<(f32, f32)> {
+    fn u16_at(b: &[u8], o: usize) -> Option<u16> {
+        b.get(o..o + 2).map(|s| u16::from_be_bytes([s[0], s[1]]))
+    }
+    fn u32_at(b: &[u8], o: usize) -> Option<u32> {
+        b.get(o..o + 4)
+            .map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    }
+    let face = if bytes.starts_with(b"ttcf") {
+        let count = u32_at(bytes, 8)? as usize;
+        let idx = face_index as usize;
+        if idx >= count {
+            return None;
+        }
+        u32_at(bytes, 12 + idx * 4)? as usize
+    } else {
+        0
+    };
+    let num_tables = u16_at(bytes, face + 4)? as usize;
+    let (mut head, mut hhea) = (None, None);
+    for i in 0..num_tables {
+        let rec = face + 12 + i * 16;
+        let tag = bytes.get(rec..rec + 4)?;
+        let offset = u32_at(bytes, rec + 8)? as usize;
+        match tag {
+            b"head" => head = Some(offset),
+            b"hhea" => hhea = Some(offset),
+            _ => {}
+        }
+    }
+    let units_per_em = u16_at(bytes, head? + 18)? as f32;
+    if units_per_em <= 0.0 {
+        return None;
+    }
+    // hhea: ascender(int16) @+4、descender(int16) @+6、lineGap @+8
+    let ascender = u16_at(bytes, hhea? + 4)? as i16 as f32;
+    let descender = u16_at(bytes, hhea? + 6)? as i16 as f32;
+    Some((ascender / units_per_em, -descender / units_per_em))
 }
 
 /// 组装字体表：内嵌 Inter 三档字重 + 系统主字体（若有）+ 中文回退。
 ///
 /// 独立成函数是为了让测试能直接检查 `families` —— 「族没注册」这类错误
-/// 字形在行框里的视觉校准系数（单位：em）。
-///
-/// 这是「所有文字看起来都偏上」的共性问题：egui 的行高取字体 metrics 的
-/// ascent+descent，而 Inter / 系统 CJK 的 ascent 偏大、字面（cap height、
-/// 汉字方块）在行框里靠上，于是 `Align2::CENTER` 一类居中对齐实际把字形
-/// 放在了视觉中心之上。实测 13px 字号偏上约 6px ≈ 0.46em。
-///
-/// 关键点：这个系数必须**同时**作用在拉丁字体与 CJK 回退字体上。只挪 CJK
-/// 会让同一行的汉字与数字错开基线（M32 的 0.30 与后来的 0.55 都栽在这里）。
 /// Inter 的 ascent 占 em 的比例（unitsPerEm 2048 / ascender 1984）。
 /// 同一行里不同字号要共用**基线**时，用它把「基线 y」换算成 galley 顶部 y：
 /// `top = baseline - size * BASELINE_RATIO_ASCENT`。
@@ -851,17 +947,26 @@ fn install_fonts(ctx: &egui::Context, appearance: Appearance) {
 /// 12.5px 与 11.5px 的 descent 不同，底一平基线就错开。
 pub const BASELINE_RATIO_ASCENT: f32 = 0.969;
 
+/// CJK 视觉校准的**兜底**系数（实测失败 / 没装中文回退字体时使用）。
+///
+/// 正常路径不再用它：`cjk_tweak_from_bytes()` 按两份字体的 hhea 度量算基线差，
+/// 反推出让两者视觉基线重合的系数。保留 0.26 是因为 macOS + Hiragino 时期
+/// 手调过，且字体读不出度量时总得有个可用值。
 pub const TEXT_VISUAL_TWEAK: f32 = 0.26;
 
-/// 拉丁/数字的字面比汉字小（cap 高约 0.72em，汉字字面约 0.88em），
-/// 同一条基线下它们的**视觉中心**会偏低 —— 看图会觉得「数字太靠下」。
-/// 这里给拉丁单独用小一点的系数，让它比汉字高约 1px（13px 字号）。
+/// 拉丁/数字的视觉校准系数（内嵌 Inter；字面比汉字小，位移也小）。
 pub const TEXT_VISUAL_TWEAK_LATIN: f32 = 0.063;
 
-/// 手绘 galley 时的光学补偿量：字形在行框内已被 `TEXT_VISUAL_TWEAK` 下移，
+/// 最近一次实测得到的 CJK 系数（`install_fonts` 写入，`optical_shift` 读取）。
+static CJK_TWEAK_BITS: AtomicU32 = AtomicU32::new(f32::to_bits(TEXT_VISUAL_TWEAK));
+
+/// 手绘 galley 时的光学补偿量：字形在行框内已被 CJK 系数整体位移，
 /// 凡是按「galley 顶部」定位的调用点都要把这个量减回去，否则整行会压到容器下沿。
+///
+/// 跟随当前字体算出的系数（`CJK_TWEAK_BITS`），不再写死 0.26 —— 否则校准一改，
+/// 查看器/底栏这些手绘文字会整体反向偏 3~4px。
 pub fn optical_shift(font_size: f32) -> f32 {
-    TEXT_VISUAL_TWEAK * font_size
+    f32::from_bits(CJK_TWEAK_BITS.load(Ordering::Relaxed)) * font_size
 }
 
 /// 给字体套上统一的视觉校准，保证所有字形一起上下平移、相对基线不变。
@@ -870,8 +975,19 @@ fn tweaked(mut data: FontData) -> FontData {
     data
 }
 
-/// 在界面上只表现为「字重没变」，靠肉眼很容易漏。
+/// 组装字体表：内嵌 Inter 三档字重 + 系统主字体（若有）+ 中文回退。
+///
+/// 独立成函数是为了让测试能直接检查 `families` —— 「族没注册」这类错误
+/// 只能靠断言拦，不会在界面上报错，只表现为「字重没变」。
 pub fn font_definitions(appearance: Appearance) -> egui::FontDefinitions {
+    build_font_definitions(appearance).0
+}
+
+/// 建字体表**并**返回算出的 CJK 校准系数（`install_fonts` 用它喂 `optical_shift`）。
+///
+/// 字体字节只读一遍：CJK 的度量就在这份字节上现算，不再二次读盘
+/// （SD 卡上 20MB 的 Noto TTC 读一次实测约 160ms）。
+fn build_font_definitions(appearance: Appearance) -> (egui::FontDefinitions, f32) {
     let mut fonts = egui::FontDefinitions::default();
     let (primary_candidates, cjk_candidates) = font_file_candidates(appearance);
 
@@ -922,15 +1038,15 @@ pub fn font_definitions(appearance: Appearance) -> egui::FontDefinitions {
         );
     }
 
+    let mut cjk_tweak = TEXT_VISUAL_TWEAK;
     if let Some((path, bytes)) = read_first(cjk_candidates) {
         tracing::info!(path, bytes = bytes.len(), "已加载 CJK 回退字体");
-        // 汉字与拉丁混排的垂直校准。M32-UI-13 当时取 0.30（按那时的系统字体
-        // 顶端对齐）；M5 换成内嵌 Inter 后 metrics 变了，0.30 会把汉字整体抬
-        // 高约 0.25em（实测 13px 下偏上 3.25px，侧栏行、搜索框占位符都看得到）。
-        // 实测：该系数每 +0.25 让汉字下移约 3.5px（13px 字号），0.30 时汉字
-        // 仍偏上 3.25px，取 0.55 才落到行内视觉中心。
+        // 汉字与拉丁混排的垂直校准：按两份字体的 hhea 实测基线差反推，
+        // 见 `cjk_tweak_from_bytes`。各页面不再需要自己补 y 偏移。
+        cjk_tweak = cjk_tweak_from_bytes(&bytes).unwrap_or(TEXT_VISUAL_TWEAK);
+        tracing::info!(factor = cjk_tweak, "汉字视觉校准系数（按字体度量）");
         let tweak = egui::epaint::text::FontTweak {
-            y_offset_factor: TEXT_VISUAL_TWEAK,
+            y_offset_factor: cjk_tweak,
             ..Default::default()
         };
         // 同一份字节用 Arc 共享给多个 face，避免为了字重复制几十 MB。
@@ -981,7 +1097,7 @@ pub fn font_definitions(appearance: Appearance) -> egui::FontDefinitions {
         tracing::warn!("未找到可用的 CJK 回退字体，中文可能显示为方框");
     }
 
-    fonts
+    (fonts, cjk_tweak)
 }
 
 #[cfg(test)]
@@ -1273,34 +1389,60 @@ mod m5_type_tests {
     /// 这样翻车的）；只挪拉丁则汉字继续偏上。这条门禁把这个约束钉死。
     #[test]
     fn optical_tweak_applies_to_latin_and_cjk_alike() {
-        assert!(
-            (0.1..0.6).contains(&TEXT_VISUAL_TWEAK),
-            "视觉校准系数应是 0.1~0.6 之间的量级，实测 13px 下每 0.1 约移动 1.3px"
-        );
         let src = include_str!("theme.rs");
         assert!(
             src.contains("data.tweak.y_offset_factor = TEXT_VISUAL_TWEAK_LATIN;"),
             "拉丁字体必须走 tweaked() 统一校准"
         );
         assert!(
-            src.contains("y_offset_factor: TEXT_VISUAL_TWEAK,"),
-            "CJK 回退字体用自己的系数"
-        );
-        // 拉丁字面小、视觉中心偏低，必须比 CJK 少挪一点（差 0.05~0.12），
-        // 否则汉字与数字看着会一高一低。
-        let diff = TEXT_VISUAL_TWEAK - TEXT_VISUAL_TWEAK_LATIN;
-        assert!(
-            (0.05..0.24).contains(&diff),
-            "拉丁与 CJK 的系数差应在 0.05~0.24（实测差 {diff}）"
-        );
-        assert_eq!(
-            src.matches("TEXT_VISUAL_TWEAK_LATIN").count() >= 2,
-            true
+            src.contains("y_offset_factor: cjk_tweak,"),
+            "CJK 回退字体必须用按字体度量算出的系数"
         );
         assert!(
-            (optical_shift(13.0) - TEXT_VISUAL_TWEAK * 13.0).abs() < f32::EPSILON,
-            "optical_shift 是手绘 galley 的补偿入口，必须等于系数×字号"
+            src.contains("fn cjk_tweak_from_bytes("),
+            "CJK 系数必须由字体度量推导，不能写死"
         );
+        // 手绘 galley 的补偿量必须取当前系数：写死 0.26 会让查看器/底栏整体偏 3~4px。
+        assert!(
+            src.contains("f32::from_bits(CJK_TWEAK_BITS.load(Ordering::Relaxed)) * font_size"),
+            "optical_shift 必须跟随 CJK 系数"
+        );
+    }
+
+    /// 校准后的硬指标：同一行里汉字与拉丁的视觉基线差必须 < 0.5px
+    /// （11.5~26px 全档）。这是「中英数对不齐」的直接回归门禁。
+    #[test]
+    fn mixed_text_shares_one_visual_baseline() {
+        let appearance = Appearance::Light;
+        let fonts = font_definitions(appearance);
+        let tweak = cjk_visual_tweak(appearance);
+        if !fonts.font_data.contains_key("cjk_fallback") {
+            eprintln!("无 CJK 回退字体，跳过混排基线断言");
+            return;
+        }
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts);
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+        drop(out);
+        let y = |text: &str, size: f32| -> f32 {
+            let g = ctx.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    text.to_owned(),
+                    FontId::new(size, FontFamily::Proportional),
+                    Color32::BLACK,
+                )
+            });
+            g.rows[0].glyphs[0].pos.y
+        };
+        for size in [11.5_f32, 12.5, 13.0, 15.0, 26.0] {
+            let delta = (y("汉", size) - y("A", size))
+                + (tweak - TEXT_VISUAL_TWEAK_LATIN) * size;
+            assert!(
+                delta.abs() < 0.5,
+                "{size}px 下汉字与数字的视觉基线差 {delta:+.2}px（要求 <0.5px）"
+            );
+        }
     }
 
     #[test]
@@ -1364,8 +1506,23 @@ mod m5_theme_metrics_tests {
         assert_eq!(Metrics::topbar_title_h(true), 34.0);
         assert_eq!(Metrics::topbar_tool_h(false), 48.0);
         assert_eq!(Metrics::topbar_tool_h(true), 42.0);
-        assert_eq!(Metrics::topbar_h(false), 84.0);
-        assert_eq!(Metrics::topbar_h(true), 77.0);
+        // 标题带只在 macOS 占位；其他平台由系统标题栏负责，顶栏只剩工具条。
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(Metrics::topbar_title_band(false), 36.0);
+            assert_eq!(Metrics::topbar_h(false), 84.0);
+            assert_eq!(Metrics::topbar_h(true), 77.0);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(
+                Metrics::topbar_title_band(false),
+                0.0,
+                "非 macOS 不能预留红绿灯带（会变成标题栏下的空白面板）"
+            );
+            assert_eq!(Metrics::topbar_h(false), 48.0);
+            assert_eq!(Metrics::topbar_h(true), 43.0, "42 工具条 + 1px 暗色底边");
+        }
 
         // 侧栏：行高 30→28；组头 27→35（暗色上下留白更大，组头比行还高）
         assert_eq!(Metrics::sidebar_row_h(false), 30.0);
@@ -1447,10 +1604,12 @@ mod m5_theme_metrics_tests {
             bar_body.contains("topbar_h(theme.dark)"),
             "顶栏高度按主题取"
         );
+        // 标题带不再是固定值：macOS 占 36/34（红绿灯），其他平台为 0
+        // （系统标题栏已在窗口上方，见 `topbar_title_band`）。渲染路径必须走这个平台函数。
         assert!(
-            bar_body.contains("topbar_title_h(dark)")
-                || bar_body.contains("topbar_title_h(theme.dark)"),
-            "标题带高度按主题取"
+            bar_body.contains("topbar_title_band(dark)")
+                || bar_body.contains("topbar_title_band(theme.dark)"),
+            "标题带高度按平台取（macOS 36/34，其他平台 0）"
         );
     }
 }

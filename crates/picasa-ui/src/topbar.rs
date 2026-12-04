@@ -38,9 +38,11 @@ use crate::theme::{Metrics, Theme};
 /// 红绿灯在标题带中心 y=18，按钮在工具条中心 y=36+24=60。两者相距 42px，
 /// 不再像旧版单行 64px（按钮 y=32、离红绿灯仅 18px）那样贴着 macOS 标题栏。
 /// 暗色是另一套尺寸表（标题带 34 + 工具条 42），所以按主题取，见 [`Metrics::topbar_title_h`]。
+/// 非 macOS 没有标题带（系统标题栏已在窗口上方），见 [`Metrics::topbar_title_band`]：
+/// 此时工具条中心就是窗口顶 + 工具条半高，不再是 60——否则顶栏下方会多出一块空白面板。
 /// 查看器是另一套布局（`viewer::layout`，`TOP_H=44`），不走这里。
 pub fn toolbar_center_y(rect: Rect, dark: bool) -> f32 {
-    rect.top() + Metrics::topbar_title_h(dark) + Metrics::topbar_tool_h(dark) / 2.0
+    rect.top() + Metrics::topbar_title_band(dark) + Metrics::topbar_tool_h(dark) / 2.0
 }
 
 /// 首页标题带里 egui 自绘应用名 `OpenPicasa` 的中心点（窗口相对坐标）。
@@ -52,7 +54,7 @@ pub fn toolbar_center_y(rect: Rect, dark: bool) -> f32 {
 pub fn app_name_center(rect: Rect, dark: bool) -> Pos2 {
     pos2(
         rect.left() + rect.width() / 2.0,
-        rect.top() + Metrics::topbar_title_h(dark) / 2.0,
+        rect.top() + Metrics::topbar_title_band(dark) / 2.0,
     )
 }
 
@@ -1590,17 +1592,31 @@ mod m41_tests {
     /// 原型 `.toolbar` 高 48、按钮中心距窗口顶部 60（红绿灯中心 18）。
     /// 门禁：顶栏 rect 的任何按钮/搜索/排布都按 `toolbar_center_y` 排在下半区，
     /// 不再用 `rect.center()`（那会得到 42，仍贴上标题带）。
+    ///
+    /// 非 macOS 没有标题带：工具条就从窗口顶开始，中心 = 24（亮）/ 21（暗），
+    /// `rect.center()` 恰好等于它——这时不存在「贴上标题带」的问题。
     #[test]
     fn m5_v1_toolbar_content_sits_below_the_title_band() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, Metrics::topbar_h(false)));
         let cy = toolbar_center_y(rect, false);
-        assert_eq!(cy, 60.0, "工具条中心应在 y=60");
+        let band = Metrics::topbar_title_band(false);
         assert_eq!(
-            rect.center().y,
-            42.0,
-            "rect 几何中心仍是 42——不能拿它画按钮"
+            cy,
+            band + Metrics::topbar_tool_h(false) / 2.0,
+            "工具条中心 = 标题带 + 工具条半高"
         );
-        assert!(cy - rect.center().y >= 18.0, "内容须整体下移 ≥18px");
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(cy, 60.0, "工具条中心应在 y=60");
+            assert_eq!(
+                rect.center().y,
+                42.0,
+                "rect 几何中心仍是 42——不能拿它画按钮"
+            );
+            assert!(cy - rect.center().y >= 18.0, "内容须整体下移 ≥18px");
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(cy, 24.0, "无标题带时工具条中心回到 y=24");
 
         // 右簇（排布胶囊 / 搜索 / 排序 / 筛选 / 更多）也都落在工具条中心
         let (_layout, search, sort, filter, more) =
@@ -1611,22 +1627,22 @@ mod m41_tests {
                 "右簇控件中心 {} 偏离工具条中线 {cy}",
                 r.center().y
             );
-            assert!(
-                r.top() >= Metrics::topbar_title_h(false),
-                "控件侵入标题带：{r:?}"
-            );
+            assert!(r.top() >= band, "控件侵入标题带：{r:?}");
         }
     }
 
     /// H8：macOS 隐藏 AppKit 原生标题后，egui 自绘的应用名须落在标题带正中，
     /// 且水平上远离左端红绿灯（x≈0..78）——不能像原生标题那样盖住红绿灯。
+    /// 非 macOS 不画应用名（`draw_app_name` 有 `#[cfg(target_os = "macos")]`），
+    /// 这条规格只在 macOS 上成立。
+    #[cfg(target_os = "macos")]
     #[test]
     fn m5_v1_app_name_is_centered_and_clears_traffic_lights() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, Metrics::topbar_h(false)));
         let c = app_name_center(rect, false);
         assert_eq!(
             c.y,
-            Metrics::topbar_title_h(false) / 2.0,
+            Metrics::topbar_title_band(false) / 2.0,
             "应用名在标题带竖直中线"
         );
         assert_eq!(c.x, 640.0, "应用名水平居中");
