@@ -188,6 +188,11 @@ pub struct Editor {
     pub text: Option<TextDraft>,
     /// 照片修复态：在画布上点瑕疵，就近取样盖掉。
     pub repair: bool,
+    /// 重命名态：面板换成输入框，保存时改副本文件、改内存里的名字、改已应用的指令。
+    pub renaming: Option<usize>,
+    pub rename_buf: String,
+    /// 重命名失败的原因（重名 / 写不进文件），在面板里显示一行红字。
+    pub rename_err: Option<String>,
     /// 已导入的外观 LUT（`.cube`）：启动时从 support/luts 读，导入后就地追加。
     pub luts: Vec<Arc<Lut3d>>,
     /// 每个 LUT 在 `support/luts` 里的副本路径；没拷成功的是 None
@@ -197,6 +202,9 @@ pub struct Editor {
     lut_tex: Vec<Option<TextureHandle>>,
     lut_size: Vec<Vec2>,
     lut_next: usize,
+    /// 「外观 · LUT」「内置特效」两个分组默认展开；折叠状态只在本次会话里。
+    pub lut_open: bool,
+    pub fx_open: bool,
 }
 
 /// 另存副本的参数（`docs/21` §P1：导出可缩放、可加文字水印）。
@@ -252,11 +260,16 @@ impl Editor {
             red_eye: false,
             text: None,
             repair: false,
+            renaming: None,
+            rename_buf: String::new(),
+            rename_err: None,
             luts,
             lut_files,
             lut_tex: vec![None; n_lut],
             lut_size: vec![Vec2::ZERO; n_lut],
             lut_next: 0,
+            lut_open: true,
+            fx_open: true,
         }
     }
 
@@ -295,7 +308,13 @@ impl Editor {
         else {
             return;
         };
-        let lut = match Lut3d::load(&path) {
+        self.import_lut_path(&path);
+        ctx.request_repaint();
+    }
+
+    /// 从一个已知路径导入（对话框与「拖拽 .cube 到窗口」共用同一条路）。
+    pub fn import_lut_path(&mut self, path: &std::path::Path) {
+        let lut = match Lut3d::load(path) {
             Ok(l) => l,
             Err(e) => {
                 tracing::warn!(path = %path.display(), %e, "LUT 读不了");
@@ -343,7 +362,6 @@ impl Editor {
         });
         self.sel = None;
         self.invalidate();
-        ctx.request_repaint();
     }
 
     /// 删掉一张导入的 LUT：列表、缩略图、副本文件、正在应用的那条指令一起清。
@@ -380,6 +398,105 @@ impl Editor {
         self.sel = None;
         self.invalidate();
     }
+
+    /// 把第 `i` 张 LUT 改名为 `new_name`：副本文件（TITLE + 文件名）、内存里的名字、
+    /// 指令栈里正应用它的那条（留旧名字会「滑杆还在、表已失联」），三处一起动。
+    pub fn rename_lut(&mut self, i: usize, new_name: &str) -> Result<(), String> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err("名字不能为空".into());
+        }
+        if i >= self.luts.len() {
+            return Err("这张 LUT 已经不在列表里了".into());
+        }
+        let old_name = self.luts[i].name.clone();
+        if new_name == old_name {
+            return Ok(());
+        }
+        if self.luts.iter().any(|l| l.name == new_name) {
+            return Err(format!("「{new_name}」已经有一张了"));
+        }
+        // 1) 副本文件：改 TITLE、改文件名；两者都不动用户的原文件。
+        if let Some(path) = self.lut_files.get(i).cloned().flatten() {
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("读不了副本：{e}"))?;
+            let dst = path
+                .parent()
+                .map(|d| d.join(cube_file_name(new_name)))
+                .unwrap_or_else(|| path.with_file_name(cube_file_name(new_name)));
+            if dst != path && dst.exists() {
+                return Err(format!(
+                    "同名文件 {} 已经在 luts 目录里",
+                    cube_file_name(new_name)
+                ));
+            }
+            std::fs::write(&dst, retitle_cube(&text, new_name))
+                .map_err(|e| format!("写不进副本：{e}"))?;
+            if dst != path
+                && let Err(e) = std::fs::remove_file(&path)
+            {
+                tracing::warn!(path = %path.display(), %e, "旧 LUT 副本删不掉");
+            }
+            if i < self.lut_files.len() {
+                self.lut_files[i] = Some(dst);
+            }
+        }
+        // 2) 内存：只换名字，表数据不变，缩略图不用重算。
+        let mut lut = (*self.luts[i]).clone();
+        lut.name = new_name.to_string();
+        let arc = Arc::new(lut);
+        self.luts[i] = arc.clone();
+        // 3) 正在应用的那条指令跟着换名字，强度保持。
+        if let Some(idx) = lut_index_in(&self.stack, &old_name) {
+            let amount = match &self.stack.ops()[idx] {
+                EditOp::Lut { amount, .. } => *amount,
+                _ => 1.0,
+            };
+            self.stack.remove_at(idx);
+            self.stack.upsert(EditOp::Lut { lut: arc, amount });
+        }
+        self.invalidate();
+        Ok(())
+    }
+}
+
+/// 名字 → 安全文件名（路径分隔符一律换成下划线，去掉首尾的点）。
+fn cube_file_name(name: &str) -> String {
+    let mut s: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    s = s.trim().trim_matches('.').to_string();
+    if s.is_empty() {
+        s = "LUT".into();
+    }
+    format!("{s}.cube")
+}
+
+/// 把 `.cube` 文本里的 TITLE 换成新名字（没有就补一行，保持其它行原样）。
+fn retitle_cube(text: &str, name: &str) -> String {
+    let title = format!("TITLE \"{name}\"");
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut done = false;
+    for line in text.lines() {
+        let is_title = line.trim_start().to_ascii_uppercase().starts_with("TITLE");
+        if is_title && !done {
+            out.push_str(&title);
+            done = true;
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    if !done {
+        out.insert_str(0, &format!("{title}\n"));
+    }
+    out
 }
 
 /// 编辑台这一帧的结果。
@@ -599,6 +716,25 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, theme: &Theme, film: &[FilmPhoto
             ed.sel = None;
             ed.invalidate();
         }
+    }
+
+    // 拖拽 `.cube` 到窗口直接导入：一次最多认 3 个，其余忽略（拖一堆进来多半是误操作）。
+    let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .map(|f| f.path().to_path_buf())
+            .collect()
+    });
+    for p in dropped
+        .iter()
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("cube"))
+        })
+        .take(3)
+    {
+        ed.import_lut_path(p);
     }
 
     draw_topbar(ui, &painter, top, theme, ed, &mut out);
@@ -988,6 +1124,10 @@ fn draw_panel_content(
         draw_repair_controls(ui, painter, content, theme, ed);
         return content.height();
     }
+    if ed.renaming.is_some() {
+        draw_lut_rename(ui, painter, content, theme, ed);
+        return content.height();
+    }
 
     // 分组头
     let header = |painter: &egui::Painter, y: &mut f32, title: &str, count: &str| {
@@ -1365,203 +1505,305 @@ fn draw_panel_content(
             let tw = (w - 10.0) / 2.0;
             let th = tw * 0.52;
             let tile_h = th + 24.0;
-            header(
+            ed.lut_open = section_header(
+                ui,
                 painter,
                 &mut y,
+                x0,
+                w,
+                theme,
                 "外观 · LUT",
                 &format!("{} 个", ed.luts.len()),
+                ed.lut_open,
+                "lut",
             );
-            let total = ed.luts.len() + 1;
-            let mut pick: Option<usize> = None;
-            let mut del: Option<usize> = None;
-            let mut want_import = false;
-            for k in 0..total {
-                let col = k % 2;
-                let row = k / 2;
-                let r = Rect::from_min_size(
-                    pos2(
-                        x0 + (tw + 10.0) * col as f32,
-                        y + (tile_h + 10.0) * row as f32,
-                    ),
-                    vec2(tw, tile_h),
-                );
-                if !visible(r) {
-                    continue;
-                }
-                if k == 0 {
-                    if import_tile(ui, painter, r, theme, ed.luts.is_empty()) {
-                        want_import = true;
+            if ed.lut_open {
+                let total = ed.luts.len() + 1;
+                let mut pick: Option<usize> = None;
+                let mut del: Option<usize> = None;
+                let mut rename: Option<usize> = None;
+                let mut want_import = false;
+                for k in 0..total {
+                    let col = k % 2;
+                    let row = k / 2;
+                    let r = Rect::from_min_size(
+                        pos2(
+                            x0 + (tw + 10.0) * col as f32,
+                            y + (tile_h + 10.0) * row as f32,
+                        ),
+                        vec2(tw, tile_h),
+                    );
+                    if !visible(r) {
+                        continue;
                     }
-                } else {
-                    let i = k - 1;
-                    let lut = ed.luts[i].clone();
-                    let applied = lut_op_index(ed, &lut.name).is_some();
-                    let tex = ed.lut_tex.get(i).and_then(|t| t.as_ref()).map(|t| t.id());
-                    let size = ed.lut_size.get(i).copied().unwrap_or(Vec2::ZERO);
-                    let label = short_name(&lut.name, 13);
-                    if fx_tile(
-                        ui,
-                        painter,
-                        r,
-                        theme,
-                        tex,
-                        size,
-                        &label,
-                        applied,
-                        ("ed-lut", i),
-                    ) {
-                        pick = Some(i);
-                    }
-                    // 删除：hover 时左上角浮出小 ×（右上角留给对勾）。
-                    if ui.rect_contains_pointer(r) {
-                        let d = Rect::from_center_size(
-                            pos2(r.left() + 15.0, r.top() + 15.0),
-                            Vec2::splat(22.0),
-                        );
-                        rrect(painter, d, 11.0, Color32::from_black_alpha(130));
-                        let c = d.center();
-                        painter.line_segment(
-                            [c - vec2(4.0, 4.0), c + vec2(4.0, 4.0)],
-                            Stroke::new(1.3, Color32::WHITE),
-                        );
-                        painter.line_segment(
-                            [c - vec2(4.0, -4.0), c + vec2(4.0, -4.0)],
-                            Stroke::new(1.3, Color32::WHITE),
-                        );
-                        let resp = ui.interact(d, id.with(("ed-lut-del", i)), Sense::click());
-                        let hit = resp.clicked();
-                        resp.on_hover_text("删除这张 LUT（只删副本，原文件不动）");
-                        if hit {
-                            del = Some(i);
+                    if k == 0 {
+                        if import_tile(ui, painter, r, theme, ed.luts.is_empty()) {
+                            want_import = true;
+                        }
+                    } else {
+                        let i = k - 1;
+                        let lut = ed.luts[i].clone();
+                        let applied = lut_op_index(ed, &lut.name).is_some();
+                        let tex = ed.lut_tex.get(i).and_then(|t| t.as_ref()).map(|t| t.id());
+                        let size = ed.lut_size.get(i).copied().unwrap_or(Vec2::ZERO);
+                        let label = short_name(&lut.name, 13);
+                        if fx_tile(
+                            ui,
+                            painter,
+                            r,
+                            theme,
+                            tex,
+                            size,
+                            &label,
+                            applied,
+                            ("ed-lut", i),
+                        ) {
+                            pick = Some(i);
+                        }
+                        // hover 时左上角浮出两个按钮：重命名（铅笔）与删除（×）。
+                        // 右上角留给「已应用」对勾。
+                        if ui.rect_contains_pointer(r) {
+                            let pencil_r = Rect::from_center_size(
+                                pos2(r.left() + 15.0, r.top() + 15.0),
+                                Vec2::splat(22.0),
+                            );
+                            let del_r = Rect::from_center_size(
+                                pos2(r.left() + 41.0, r.top() + 15.0),
+                                Vec2::splat(22.0),
+                            );
+                            for d in [pencil_r, del_r] {
+                                rrect(painter, d, 11.0, Color32::from_black_alpha(130));
+                            }
+                            pencil_glyph(painter, pencil_r.center(), Color32::WHITE);
+                            let c = del_r.center();
+                            painter.line_segment(
+                                [c - vec2(4.0, 4.0), c + vec2(4.0, 4.0)],
+                                Stroke::new(1.3, Color32::WHITE),
+                            );
+                            painter.line_segment(
+                                [c - vec2(4.0, -4.0), c + vec2(4.0, -4.0)],
+                                Stroke::new(1.3, Color32::WHITE),
+                            );
+                            let rename_hit = ui
+                                .interact(pencil_r, id.with(("ed-lut-rename", i)), Sense::click())
+                                .on_hover_text("重命名这张 LUT")
+                                .clicked();
+                            let del_hit = ui
+                                .interact(del_r, id.with(("ed-lut-del", i)), Sense::click())
+                                .on_hover_text("删除这张 LUT（只删副本，原文件不动）")
+                                .clicked();
+                            if rename_hit {
+                                rename = Some(i);
+                            }
+                            if del_hit {
+                                del = Some(i);
+                            }
                         }
                     }
                 }
-            }
-            if let Some(i) = del {
-                ed.remove_lut(i);
-                pick = None;
-            }
-            if want_import {
-                ed.import_lut(ui.ctx());
-            }
-            if let Some(i) = pick {
-                let lut = ed.luts[i].clone();
-                match lut_op_index(ed, &lut.name) {
-                    Some(idx) => {
-                        ed.stack.remove_at(idx);
-                    }
-                    None => {
-                        ed.stack.upsert(EditOp::Lut { lut, amount: 1.0 });
-                    }
+                if let Some(i) = rename {
+                    ed.renaming = Some(i);
+                    ed.rename_buf = ed.luts[i].name.clone();
+                    ed.rename_err = None;
+                    ed.sel = None;
                 }
-                ed.sel = None;
-                ed.invalidate();
-            }
-            let rows = total.div_ceil(2).max(1);
-            y += (tile_h + 10.0) * rows as f32 - 10.0 + 8.0;
-
-            // 应用了 LUT 才有强度：空着一条「强度」比没有更让人迷惑。
-            if let Some(idx) = ed
-                .stack
-                .ops()
-                .iter()
-                .position(|o| matches!(o, EditOp::Lut { .. }))
-            {
-                let (name, amount, lut) = match &ed.stack.ops()[idx] {
-                    EditOp::Lut { lut, amount } => (lut.name.clone(), *amount, lut.clone()),
-                    _ => (String::new(), 1.0, ed.luts[0].clone()),
-                };
-                let r = Rect::from_min_size(pos2(x0, y), vec2(w, 44.0));
-                if visible(r)
-                    && let Some(v) = slider_row(
-                        ui,
-                        painter,
-                        r,
-                        theme,
-                        id.with("ed-lut-amt"),
-                        &format!("强度 · {}", short_name(&name, 18)),
-                        amount,
-                        0.0,
-                        1.0,
-                        SliderUnit::Percent,
-                    )
-                {
-                    ed.stack.upsert(EditOp::Lut { lut, amount: v });
+                if let Some(i) = del {
+                    ed.remove_lut(i);
+                    pick = None;
+                }
+                if want_import {
+                    ed.import_lut(ui.ctx());
+                }
+                if let Some(i) = pick {
+                    let lut = ed.luts[i].clone();
+                    match lut_op_index(ed, &lut.name) {
+                        Some(idx) => {
+                            ed.stack.remove_at(idx);
+                        }
+                        None => {
+                            ed.stack.upsert(EditOp::Lut { lut, amount: 1.0 });
+                        }
+                    }
                     ed.sel = None;
                     ed.invalidate();
                 }
-                y += 44.0 + 6.0;
-                let note = "LUT 只改颜色、不改几何；导出按全尺寸重算。";
-                let g = painter.layout(
+                let rows = total.div_ceil(2).max(1);
+                y += (tile_h + 10.0) * rows as f32 - 10.0 + 8.0;
+
+                // 应用了 LUT 才有强度：空着一条「强度」比没有更让人迷惑。
+                if let Some(idx) = ed
+                    .stack
+                    .ops()
+                    .iter()
+                    .position(|o| matches!(o, EditOp::Lut { .. }))
+                {
+                    let (name, amount, lut) = match &ed.stack.ops()[idx] {
+                        EditOp::Lut { lut, amount } => (lut.name.clone(), *amount, lut.clone()),
+                        _ => (String::new(), 1.0, ed.luts[0].clone()),
+                    };
+                    let r = Rect::from_min_size(pos2(x0, y), vec2(w, 44.0));
+                    if visible(r)
+                        && let Some(v) = slider_row(
+                            ui,
+                            painter,
+                            r,
+                            theme,
+                            id.with("ed-lut-amt"),
+                            &format!("强度 · {}", short_name(&name, 18)),
+                            amount,
+                            0.0,
+                            1.0,
+                            SliderUnit::Percent,
+                        )
+                    {
+                        ed.stack.upsert(EditOp::Lut { lut, amount: v });
+                        ed.sel = None;
+                        ed.invalidate();
+                    }
+                    y += 44.0 + 6.0;
+                    let note = "LUT 只改颜色、不改几何；导出按全尺寸重算。";
+                    let g = painter.layout(
+                        note.to_owned(),
+                        FontId::proportional(10.0),
+                        theme.text_disabled,
+                        w,
+                    );
+                    painter.galley(pos2(x0, y), g.clone(), theme.text_disabled);
+                    y += g.size().y + 12.0;
+                }
+            } // lut_open
+
+            ensure_fx_thumbnails(ui.ctx(), ed);
+            ed.fx_open = section_header(
+                ui,
+                painter,
+                &mut y,
+                x0,
+                w,
+                theme,
+                "内置特效",
+                "12 项",
+                ed.fx_open,
+                "fx",
+            );
+            if ed.fx_open {
+                let th = tw * 0.50;
+                let tile_h = th + 24.0;
+                let mut toggle: Option<usize> = None;
+                for (i, op) in EFFECTS.iter().enumerate() {
+                    let col = i % 2;
+                    let row = i / 2;
+                    let r = Rect::from_min_size(
+                        pos2(
+                            x0 + (tw + 10.0) * col as f32,
+                            y + (tile_h + 10.0) * row as f32,
+                        ),
+                        vec2(tw, tile_h),
+                    );
+                    let applied = ed.stack.index_of_kind(op).is_some();
+                    let tex = ed.fx_tex.get(i).and_then(|t| t.as_ref()).map(|t| t.id());
+                    let size = ed.fx_size.get(i).copied().unwrap_or(Vec2::ZERO);
+                    if visible(r)
+                        && fx_tile(
+                            ui,
+                            painter,
+                            r,
+                            theme,
+                            tex,
+                            size,
+                            op_label(op),
+                            applied,
+                            ("ed-fx", i),
+                        )
+                    {
+                        toggle = Some(i);
+                    }
+                }
+                if let Some(i) = toggle {
+                    let op = EFFECTS[i].clone();
+                    match ed.stack.index_of_kind(&op) {
+                        Some(idx) => {
+                            ed.stack.remove_at(idx);
+                        }
+                        None => {
+                            ed.stack.push(op);
+                        }
+                    }
+                    ed.sel = None;
+                    ed.invalidate();
+                }
+                y += (tile_h + 10.0) * 6.0 + 6.0;
+                let note = "瓦片是这张照片自己的预览：点一下应用，再点一下撤销。";
+                let galley = painter.layout(
                     note.to_owned(),
-                    FontId::proportional(10.0),
+                    FontId::proportional(10.5),
                     theme.text_disabled,
                     w,
                 );
-                painter.galley(pos2(x0, y), g.clone(), theme.text_disabled);
-                y += g.size().y + 12.0;
-            }
-
-            ensure_fx_thumbnails(ui.ctx(), ed);
-            header(painter, &mut y, "内置特效", "12 项");
-            let th = tw * 0.50;
-            let tile_h = th + 24.0;
-            let mut toggle: Option<usize> = None;
-            for (i, op) in EFFECTS.iter().enumerate() {
-                let col = i % 2;
-                let row = i / 2;
-                let r = Rect::from_min_size(
-                    pos2(
-                        x0 + (tw + 10.0) * col as f32,
-                        y + (tile_h + 10.0) * row as f32,
-                    ),
-                    vec2(tw, tile_h),
-                );
-                let applied = ed.stack.index_of_kind(op).is_some();
-                let tex = ed.fx_tex.get(i).and_then(|t| t.as_ref()).map(|t| t.id());
-                let size = ed.fx_size.get(i).copied().unwrap_or(Vec2::ZERO);
-                if visible(r)
-                    && fx_tile(
-                        ui,
-                        painter,
-                        r,
-                        theme,
-                        tex,
-                        size,
-                        op_label(op),
-                        applied,
-                        ("ed-fx", i),
-                    )
-                {
-                    toggle = Some(i);
-                }
-            }
-            if let Some(i) = toggle {
-                let op = EFFECTS[i].clone();
-                match ed.stack.index_of_kind(&op) {
-                    Some(idx) => {
-                        ed.stack.remove_at(idx);
-                    }
-                    None => {
-                        ed.stack.push(op);
-                    }
-                }
-                ed.sel = None;
-                ed.invalidate();
-            }
-            y += (tile_h + 10.0) * 6.0 + 6.0;
-            let note = "瓦片是这张照片自己的预览：点一下应用，再点一下撤销。";
-            let galley = painter.layout(
-                note.to_owned(),
-                FontId::proportional(10.5),
-                theme.text_disabled,
-                w,
-            );
-            painter.galley(pos2(x0, y), galley.clone(), theme.text_disabled);
-            y += galley.size().y;
+                painter.galley(pos2(x0, y), galley.clone(), theme.text_disabled);
+                y += galley.size().y;
+            } // fx_open
         }
     }
     y + scroll - content.top() + 24.0
+}
+
+/// 可折叠的分组头：左侧三角只管开合，整行都可点（300 宽面板里 10px 的小三角
+/// 单独当热区太细）。返回「这一组是否展开」。
+#[allow(clippy::too_many_arguments)]
+fn section_header(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    y: &mut f32,
+    x0: f32,
+    w: f32,
+    theme: &Theme,
+    title: &str,
+    count: &str,
+    open: bool,
+    salt: &'static str,
+) -> bool {
+    let row = Rect::from_min_size(pos2(x0, *y - 2.0), vec2(w, 22.0));
+    let resp = ui.interact(row, ui.scope_id().with((salt, "hdr")), Sense::click());
+    if resp.hovered() {
+        rrect(painter, row.expand2(vec2(4.0, 1.0)), 5.0, theme.cell_hover);
+    }
+    let c = pos2(x0 + 6.0, *y + 6.0);
+    let chev = if open {
+        vec![
+            c + vec2(-4.0, -2.0),
+            c + vec2(0.0, 2.0),
+            c + vec2(4.0, -2.0),
+        ]
+    } else {
+        vec![
+            c + vec2(-2.0, -4.0),
+            c + vec2(2.0, 0.0),
+            c + vec2(-2.0, 4.0),
+        ]
+    };
+    painter.line_segment([chev[0], chev[1]], Stroke::new(1.4, theme.text_secondary));
+    painter.line_segment([chev[1], chev[2]], Stroke::new(1.4, theme.text_secondary));
+    txt(
+        painter,
+        pos2(x0 + 16.0, *y + 2.0),
+        Align2::LEFT_TOP,
+        title,
+        crate::theme::semibold(10.5),
+        theme.sidebar_section_text,
+    );
+    txt(
+        painter,
+        pos2(x0 + w, *y + 2.0),
+        Align2::RIGHT_TOP,
+        count,
+        FontId::proportional(10.0),
+        theme.text_disabled,
+    );
+    *y += 22.0;
+    let clicked = resp.clicked();
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if clicked { !open } else { open }
 }
 
 fn make_scalar(template: &EditOp, v: f32) -> Option<EditOp> {
@@ -1802,6 +2044,17 @@ fn lut_index_in(stack: &EditStack, name: &str) -> Option<usize> {
         .ops()
         .iter()
         .position(|o| matches!(o, EditOp::Lut { lut, .. } if lut.name == name))
+}
+
+/// 铅笔：斜笔杆 + 笔尖两笔 + 笔帽一横（12px 上够认了）。
+fn pencil_glyph(painter: &egui::Painter, c: egui::Pos2, color: Color32) {
+    let a = c + vec2(-4.2, 4.2);
+    let b = c + vec2(3.4, -3.4);
+    let dir = (b - a).normalized();
+    let perp = vec2(-dir.y, dir.x);
+    painter.line_segment([a, b], Stroke::new(1.3, color));
+    painter.line_segment([a + perp * 1.6, a - perp * 1.6], Stroke::new(1.3, color));
+    painter.line_segment([b + perp * 1.6, b - perp * 1.6], Stroke::new(1.3, color));
 }
 
 /// 特效瓦片：照片缩略图 + 名字，应用后加蓝环与对勾。
@@ -3080,6 +3333,112 @@ fn draw_repair_controls(
 }
 
 /// 文本面板：输入框 + 字号 + 位置提示 + 取消 / 应用。
+/// 重命名面板：一个输入框 + 取消/保存。
+fn draw_lut_rename(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    content: Rect,
+    theme: &Theme,
+    ed: &mut Editor,
+) {
+    let Some(i) = ed.renaming else {
+        return;
+    };
+    let x0 = content.left() + 14.0;
+    let w = content.width() - 28.0;
+    let mut y = content.top() + 10.0;
+    let old_name = ed.luts.get(i).map(|l| l.name.clone()).unwrap_or_default();
+    txt(
+        painter,
+        pos2(x0, y),
+        Align2::LEFT_TOP,
+        "重命名 LUT",
+        crate::theme::semibold(13.0),
+        theme.text_primary,
+    );
+    txt(
+        painter,
+        pos2(x0 + w, y),
+        Align2::RIGHT_TOP,
+        "改副本文件",
+        FontId::proportional(10.0),
+        theme.text_disabled,
+    );
+    y += 26.0;
+    let input = Rect::from_min_size(pos2(x0, y), vec2(w, 32.0));
+    let resp = ui.put(
+        input,
+        egui::TextEdit::singleline(&mut ed.rename_buf)
+            .id(ui.scope_id().with("ed-lut-name"))
+            .hint_text("新的名字")
+            .font(FontId::proportional(12.5))
+            .background_color(theme.menu_bg),
+    );
+    y += 40.0;
+    let note = format!(
+        "原名「{old_name}」。名字会写回 .cube 的 TITLE，副本文件名跟着改；作用在本张照片上的 LUT 不受影响。"
+    );
+    let g = painter.layout(note, FontId::proportional(10.0), theme.text_disabled, w);
+    painter.galley(pos2(x0, y), g.clone(), theme.text_disabled);
+    y += g.size().y + 8.0;
+    if let Some(err) = &ed.rename_err {
+        let g = painter.layout(err.clone(), FontId::proportional(10.5), theme.danger, w);
+        painter.galley(pos2(x0, y), g.clone(), theme.danger);
+        y += g.size().y + 6.0;
+    }
+    y += 6.0;
+    let bw = (w - 8.0) / 2.0;
+    let cancel = Rect::from_min_size(pos2(x0, y), vec2(bw, 32.0));
+    let save = Rect::from_min_size(pos2(x0 + bw + 8.0, y), vec2(bw, 32.0));
+    if tile(
+        ui,
+        painter,
+        cancel,
+        theme,
+        None,
+        "取消",
+        false,
+        ("ed-lut-rename-cancel", 0),
+    ) {
+        ed.renaming = None;
+        ed.rename_err = None;
+        return;
+    }
+    let name = ed.rename_buf.trim().to_string();
+    let can = !name.is_empty() && name != old_name;
+    let click = ui.interact(save, ui.scope_id().with("ed-lut-rename-ok"), Sense::click());
+    let bg = if !can {
+        theme.chip_bg
+    } else if click.hovered() {
+        theme.accent_ink
+    } else {
+        theme.selected
+    };
+    rrect(painter, save, 9.0, bg);
+    txt(
+        painter,
+        save.center(),
+        Align2::CENTER_CENTER,
+        "保存",
+        crate::theme::semibold(12.0),
+        if can {
+            Color32::WHITE
+        } else {
+            theme.text_disabled
+        },
+    );
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if can && (click.clicked() || enter) {
+        match ed.rename_lut(i, &name) {
+            Ok(()) => {
+                ed.renaming = None;
+                ed.rename_err = None;
+            }
+            Err(e) => ed.rename_err = Some(e),
+        }
+    }
+}
+
 fn draw_text_controls(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -3829,6 +4188,92 @@ mod tests {
             keep_at,
             ed.luts.iter().position(|l| l.name == "keep").unwrap()
         );
+    }
+
+    fn lut_editor_with(names: &[(&str, &std::path::Path)]) -> (Editor, Vec<std::path::PathBuf>) {
+        let mut ed = Editor::new(1, "a.jpg".into(), image::RgbaImage::new(8, 8));
+        // `Editor::new` 会读真实的 support/luts；测试只用自己造的临时文件。
+        ed.luts.clear();
+        ed.lut_files.clear();
+        ed.lut_tex.clear();
+        ed.lut_size.clear();
+        let mut files = Vec::new();
+        for (name, file) in names {
+            ed.luts
+                .push(Arc::new(Lut3d::parse(IDENTITY_CUBE, name).unwrap()));
+            ed.lut_files.push(Some(file.to_path_buf()));
+            ed.lut_tex.push(None);
+            ed.lut_size.push(Vec2::ZERO);
+            files.push(file.to_path_buf());
+        }
+        (ed, files)
+    }
+
+    #[test]
+    fn rename_lut_moves_the_file_the_name_and_the_applied_op() {
+        let dir = std::env::temp_dir().join(format!("op-lut-rn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("old.cube");
+        std::fs::write(&old, format!("TITLE \"old\"\n{IDENTITY_CUBE}")).unwrap();
+        let (mut ed, _) = lut_editor_with(&[("old", &old)]);
+        ed.stack.push(EditOp::Lut {
+            lut: ed.luts[0].clone(),
+            amount: 0.7,
+        });
+
+        ed.rename_lut(0, " 新名字 ").expect("合法名字该成功");
+
+        assert_eq!(ed.luts[0].name, "新名字");
+        let new_file = dir.join("新名字.cube");
+        assert!(new_file.exists(), "副本文件要跟着改名");
+        assert!(!old.exists(), "旧副本要删掉");
+        let text = std::fs::read_to_string(&new_file).unwrap();
+        assert!(
+            text.starts_with("TITLE \"新名字\""),
+            "TITLE 要写回文件：{text:.40}"
+        );
+        assert_eq!(ed.lut_files[0].as_deref(), Some(new_file.as_path()));
+        // 正在应用的指令要换成新名字，强度不能丢。
+        match ed.stack.ops().last().unwrap() {
+            EditOp::Lut { lut, amount } => {
+                assert_eq!(lut.name, "新名字");
+                assert!((amount - 0.7).abs() < 1e-6);
+            }
+            other => panic!("指令被换错了：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn rename_lut_refuses_a_name_that_is_already_taken() {
+        let dir = std::env::temp_dir().join(format!("op-lut-dup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.cube");
+        let b = dir.join("b.cube");
+        std::fs::write(&a, IDENTITY_CUBE).unwrap();
+        std::fs::write(&b, IDENTITY_CUBE).unwrap();
+        let (mut ed, _) = lut_editor_with(&[("a", &a), ("b", &b)]);
+        assert!(ed.rename_lut(0, "b").is_err());
+        assert!(ed.rename_lut(0, "   ").is_err(), "空名字要拦住");
+        assert!(ed.rename_lut(9, "x").is_err(), "越界要报错而不是 panic");
+        assert_eq!(ed.luts[0].name, "a", "失败时不该改任何东西");
+        assert!(a.exists());
+    }
+
+    #[test]
+    fn cube_file_name_strips_path_separators() {
+        assert_eq!(cube_file_name("a/b:c"), "a_b_c.cube");
+        assert_eq!(cube_file_name("  ..  "), "LUT.cube");
+        assert_eq!(cube_file_name("Kodak 2383"), "Kodak 2383.cube");
+    }
+
+    #[test]
+    fn retitle_cube_inserts_or_replaces_the_title_line() {
+        assert!(
+            retitle_cube("LUT_3D_SIZE 2\n", "warm").starts_with("TITLE \"warm\"\nLUT_3D_SIZE 2")
+        );
+        let replaced = retitle_cube("title \"old\"\nLUT_3D_SIZE 2\n", "new");
+        assert!(replaced.starts_with("TITLE \"new\"\nLUT_3D_SIZE 2"));
+        assert_eq!(replaced.matches("TITLE").count(), 1, "不该留下两条 TITLE");
     }
 
     #[test]
