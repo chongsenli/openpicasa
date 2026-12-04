@@ -157,6 +157,8 @@ pub fn show(
                     .size(11.0)
                     .color(theme.text_disabled),
             );
+            // 末行离弹窗下沿只有 ~4px（实测截图），补一点底部留白，避免看起来被裁掉。
+            ui.add_space(6.0);
         });
     action
 }
