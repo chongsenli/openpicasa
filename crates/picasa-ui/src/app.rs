@@ -3535,7 +3535,11 @@ impl OpenPicasaApp {
         }
         match picasa_imaging::decode_oriented(&row.abs_path()) {
             Ok(img) => {
-                self.editor = Some(crate::editor::Editor::new(row.id, row.name.clone(), img));
+                let mut ed = crate::editor::Editor::new(row.id, row.name.clone(), img);
+                // 分组折叠状态跨会话：上次收起的两组，这次打开还收着。
+                ed.lut_open = self.lib.prefs.editor_lut_open;
+                ed.fx_open = self.lib.prefs.editor_fx_open;
+                self.editor = Some(ed);
             }
             Err(e) => {
                 self.lib.toast = Some((format!("打不开这张图：{e}"), 3.0));
@@ -4546,6 +4550,19 @@ impl OpenPicasaApp {
             return;
         };
         let out = crate::editor::show(ui, ed, &theme, &film);
+
+        // 分组折叠是界面状态：跟偏好比一下，变了才标脏（每帧都写盘没必要）。
+        if let Some(ed) = self.editor.as_ref() {
+            let (lut_open, fx_open) = (ed.lut_open, ed.fx_open);
+            if self.lib.prefs.editor_lut_open != lut_open {
+                self.lib.prefs.editor_lut_open = lut_open;
+                self.lib.mark_prefs_dirty();
+            }
+            if self.lib.prefs.editor_fx_open != fx_open {
+                self.lib.prefs.editor_fx_open = fx_open;
+                self.lib.mark_prefs_dirty();
+            }
+        }
 
         // 另存副本：全尺寸重放指令后写到**用户刚选的路径**，原文件与照片目录都不写
         //（`21` §P1 保存口径 / R-1「照片目录零写入」）。

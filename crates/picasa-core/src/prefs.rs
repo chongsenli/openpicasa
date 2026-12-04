@@ -124,6 +124,13 @@ pub struct Preferences {
     ///
     /// 正式入口在设置页；「跟随系统」由 UI 层解析成实际的亮 / 暗 token。
     pub appearance: Appearance,
+    /// 编辑台「外观 · LUT」分组是否展开（M6.2；默认展开）。
+    ///
+    /// 折叠状态是**界面状态**而不是照片状态，放偏好里是为了「下次打开还是上次那样」；
+    /// 不进索引库。
+    pub editor_lut_open: bool,
+    /// 编辑台「内置特效」分组是否展开（M6.2；默认展开）。
+    pub editor_fx_open: bool,
     /// 栅格排序时把「已经有缩略图」的照片排在前面（用户要求）。
     ///
     /// 打开时两桶各自按当前排序键排：先整桶有图、再整桶没图。
@@ -152,6 +159,8 @@ impl Default for Preferences {
             tags_sort: TagsSort::default(),
             show_zero_tags: false,
             appearance: Appearance::Light,
+            editor_lut_open: true,
+            editor_fx_open: true,
             thumbs_first: true,
         }
     }
@@ -235,12 +244,29 @@ mod tests {
         prefs.add_root(Path::new("/Users/x/Photos"));
         prefs.tier = Tier::Large;
         prefs.sidebar_width = 260.0;
+        prefs.editor_lut_open = false;
+        prefs.editor_fx_open = false;
         prefs.save(&p).unwrap();
 
         let back = Preferences::load(&p);
         assert_eq!(back.roots, vec!["/Users/x/Photos".to_string()]);
         assert_eq!(back.tier, Tier::Large);
         assert_eq!(back.sidebar_width, 260.0);
+        // 编辑台两个分组的折叠状态也要跨重启。
+        assert!(!back.editor_lut_open);
+        assert!(!back.editor_fx_open);
+    }
+
+    /// 老偏好文件里没有这两个字段：读回来必须是「展开」，不能因为缺字段就整份作废。
+    #[test]
+    fn missing_editor_groups_default_to_open() {
+        let (_d, p) = temp_paths();
+        let old = r#"{"version":1,"tier":"Medium","sidebar_width":240.0}"#;
+        std::fs::write(p.preferences_file(), old).unwrap();
+        let back = Preferences::load(&p);
+        assert!(back.editor_lut_open);
+        assert!(back.editor_fx_open);
+        assert_eq!(back.sidebar_width, 240.0, "老字段要照样读出来");
     }
 
     /// M6 P0-4：组折叠的哨兵键（`\u0000+组名`）必须跨重启保留。
