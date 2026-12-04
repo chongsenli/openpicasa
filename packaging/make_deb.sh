@@ -7,6 +7,9 @@
 #
 # 产出：<输出目录>/openpicasa_<version>-1_<arch>.deb（默认输出到 ./dist/）
 #
+# 版本：默认取 Cargo.toml 的 workspace version；可用环境变量 OPENPICASA_DEB_VERSION
+#       覆盖（例如 OPENPICASA_DEB_VERSION=0.5.0~beta1），只影响 .deb 包名/元数据。
+#
 # 说明：
 # - 这是 packaging/bundle.sh（macOS 的 .app）在 Linux 侧的对称物。
 # - 图标优先用 packaging/logo.png（正式品牌图）经 make_icons.py 生成 hicolor
@@ -28,8 +31,10 @@ command -v python3  >/dev/null || { echo "缺少 python3" >&2; exit 1; }
     exit 1
 }
 
-# 版本号从 workspace 的 Cargo.toml 取，避免两处维护
-version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$repo/Cargo.toml" | head -1)"
+# 版本号从 workspace 的 Cargo.toml 取，避免两处维护；
+# 需要单独给 .deb 定版本（例如预发布 0.5.0~beta1、不升源码版本）时，
+# 用 OPENPICASA_DEB_VERSION 覆盖，仅影响包名与 control，不改 Cargo.toml。
+version="${OPENPICASA_DEB_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$repo/Cargo.toml" | head -1)}"
 [[ -n "$version" ]] || { echo "无法从 Cargo.toml 解析版本号" >&2; exit 1; }
 arch="$(dpkg --print-architecture)"
 
